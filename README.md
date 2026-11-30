@@ -1,6 +1,6 @@
 # mini.ts
 
-A tiny single-file UI library for personal projects. No dependencies, ~9 KB gzipped.
+A tiny single-file UI library for personal projects. No dependencies, ~12 KB gzipped.
 
 | Area | What you get |
 |---|---|
@@ -8,7 +8,7 @@ A tiny single-file UI library for personal projects. No dependencies, ~9 KB gzip
 | **Templates** | `html`/`svg` tagged templates, `render`, keyed `each`, `when`, `unsafeHTML` |
 | **Components** | `Component` base class (typed props, shadow or light DOM, styles, lifecycle), `define`, `css` |
 | **Behaviors** | `data-behavior` + `data-action` (Stimulus-style, delegated) |
-| **Fetch** | htmx-style `data-get/post/put/patch/delete`, `swap`, `trigger`, JSON `api`, `resource` |
+| **Fetch** | htmx-style `data-get/post/put/patch/delete`, polling, out-of-band swaps, history, `swap`, `trigger`, JSON `api`, `resource` |
 
 ```ts
 import { html, signal, Component, define, start } from './mini'
@@ -201,6 +201,9 @@ The server returns **HTML fragments**. mini sends the request when something hap
 <!-- Ask first, then DELETE and remove the row -->
 <button data-delete="/todos/3" data-target="closest li" data-swap="outerHTML" data-confirm="Delete?">×</button>
 
+<!-- Navigate: swap into #main and put /invoices/42 in the address bar (Back works) -->
+<a href="/invoices/42" data-fetch data-target="#main" data-push-url>Invoice 42</a>
+
 <!-- A normal form or link: method and URL come from the HTML itself -->
 <form action="/items/42" method="post" data-fetch data-target="#item-42">…</form>
 <a href="/items/42" data-fetch data-target="#panel">Item 42</a>
@@ -219,6 +222,8 @@ The server returns **HTML fragments**. mini sends the request when something hap
 | `data-vals` | Extra values as JSON: `data-vals='{"page":2}'` |
 | `data-confirm` | Ask `confirm()` first |
 | `data-swap-error` | Error statuses whose HTML is still swapped in: `"422"`, `"422 409"`, `"4xx"` ([below](#error-responses-and-validation-forms)) |
+| `data-push-url` | After a successful swap, add a history entry for the request URL, or for the URL given as value ([below](#history-data-push-url-and-data-replace-url)) |
+| `data-replace-url` | The same, but replace the current entry (search boxes, filters) |
 | `data-swap-oob` | In a **reply**: put this element into the page element with the same `id`, not into the target ([below](#out-of-band-swaps-data-swap-oob)) |
 
 ### How a request works
@@ -251,6 +256,7 @@ Every request goes through the same steps. If you understand these, you understa
    | any other error / network failure | Change nothing, fire `mini:error` |
 8. **Out-of-band parts.** Top-level elements in the reply marked `data-swap-oob` are taken out first and, after the main swap, put into the page elements with their ids ([out-of-band swaps](#out-of-band-swaps-data-swap-oob)).
 9. **Activate new content.** Behaviors, actions and fetch attributes inside the swapped HTML work straight away. `<script>` tags in replies don't run.
+10. **Update the address bar** for `data-push-url` / `data-replace-url` ([history](#history-data-push-url-and-data-replace-url)).
 
 ### Events
 
@@ -349,6 +355,57 @@ One reply can update several places. The main part goes into the target as usual
 - **`none`** skips that part. **A missing id or an unknown mode** is a `mini:` console error. Either way, the rest of the reply is still applied.
 - Content swapped in this way is activated like any other: behaviors, actions and fetch attributes work straight away.
 - `swap()` from code handles `data-swap-oob` the same way.
+
+### History: `data-push-url` and `data-replace-url`
+
+A swap can also change the URL, so links that load content into the page behave like navigation: the address bar shows where you are, Back and Forward work, and a reload or a shared link opens the same page.
+
+```html
+<nav>
+  <a href="/invoices" data-fetch data-target="#main" data-push-url>Invoices</a>
+  <a href="/settings" data-fetch data-target="#main" data-push-url>Settings</a>
+</nav>
+<main id="main">…</main>
+
+<!-- Filters update the URL without adding a Back step for every keystroke -->
+<input name="q" data-get="/invoices" data-trigger="input delay:300ms" data-target="#main" data-replace-url>
+```
+
+**Which URL**
+
+| | URL put in the address bar |
+|---|---|
+| `data-push-url` (empty) | The request URL, including the GET query (`/invoices?q=ada`). After a followed redirect (with `mini:redirect` cancelled), where it ended |
+| `data-push-url="/invoices/42"` | That URL |
+| Reply header `X-Mini-Push-Url: /invoices/42` | That URL. It wins over the attribute and works without one, so the server can pick the URL, e.g. after a POST created a record |
+
+`data-replace-url` takes the same forms, but replaces the current entry instead of adding one.
+
+**When**
+
+- Only after a successful (2xx) reply whose main part was swapped. Errors, `data-swap="none"`, a target that left the page and polls never change the URL.
+- A bare `data-push-url` on a POST/PUT/PATCH/DELETE is refused with a console error: Back or a reload would request that URL with GET. Give a URL, or send `X-Mini-Push-Url`.
+- Only URLs on your own origin. Another origin is a console error (the browser wouldn't allow it anyway).
+
+**What else happens on a push**
+
+- A top-level `<title>` in the reply sets the page title instead of being inserted.
+- If the target's top is above the screen, it's scrolled into view. A target that's already visible (tabs, a panel) doesn't move.
+- **Focus moves to the target** (it gets `tabindex="-1"` if it isn't focusable), so keyboard and screen-reader users land on the new content. To focus something else, do it in a `mini:after` listener.
+- `data-replace-url` changes only the URL (and the title): no scrolling, no focus change, so typing in a search box isn't interrupted.
+
+**Back and Forward**
+
+Each entry remembers its target's `id`, swap mode and `data-select`. On Back or Forward, mini fetches the entry's URL with an `X-Mini-History: true` header and swaps it into that target the same way, then restores the scroll position and focuses the target. `mini:after` / `mini:error` fire on the target (there's no `mini:before`, as nothing was clicked). If you go Back again while a page is still loading, the newer one wins.
+
+**The page reloads instead** when the entry can't be restored in place: the target has no `id` or isn't on the page anymore, or the reply is an error. A reload always works, because the server renders every URL as a full page. Going between entries that differ only in their `#hash` doesn't fetch anything.
+
+mini takes over the browser's scroll restoration (`history.scrollRestoration = 'manual'`) once it adds an entry, and gives it back on `stop()`. Entries mini didn't create (your own `pushState`, hash links) are left alone.
+
+**What your server needs to do**
+
+- **Every pushed URL must also work as a full page**, for reloads, shared links, opening in a new tab and the reload fallback. Use `X-Mini-Request` to decide: fragment for mini, full page otherwise.
+- **Send `Vary: X-Mini-Request`** on those responses. Otherwise the browser's HTTP cache can store the fragment under the URL and show it as the whole page after a reload.
 
 ### Native forms and links: `data-fetch`
 

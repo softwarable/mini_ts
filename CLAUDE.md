@@ -48,7 +48,6 @@ A personal, single-file UI library. `mini.ts` is the entire library. Keep it tha
 
 Nothing below is built yet. Add an item only when a real project needs it.
 
-- `data-push-url` / history support for fetch swaps
 - Key filters (`keyup[Enter]`)
 - A `ref()` directive for element references in templates
 - Scoped styles for light-DOM components
