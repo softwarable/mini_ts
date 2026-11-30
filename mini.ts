@@ -1588,6 +1588,19 @@ interface Inflight {
 
 const inflight = new WeakMap<Element, Inflight>()
 const timers = new WeakMap<Element, ReturnType<typeof setTimeout>>()
+const busy = new WeakMap<Element, number>()
+
+/** Count requests loading into a target: aria-busy stays until the last one has finished. */
+function markBusy(target: Element, delta: 1 | -1) {
+  const n = (busy.get(target) ?? 0) + delta
+  if (n > 0) {
+    busy.set(target, n)
+    target.setAttribute('aria-busy', 'true')
+  } else {
+    busy.delete(target)
+    target.removeAttribute('aria-busy')
+  }
+}
 
 /** The element left the page: drop its unsent (delayed) request and abort an in-flight read. */
 function cancelRequest(el: Element) {
@@ -1675,7 +1688,7 @@ async function send(
   if (target.id) headers['X-Mini-Target'] = target.id
 
   el.setAttribute('data-loading', '')
-  target.setAttribute('aria-busy', 'true')
+  markBusy(target, 1)
   try {
     const res = await fetch(url, { method, headers, body, signal: controller.signal, credentials: 'same-origin' })
     const redirect = res.headers.get('X-Mini-Redirect')
@@ -1706,10 +1719,11 @@ async function send(
   } catch (error) {
     if ((error as Error)?.name !== 'AbortError') emit(el, 'mini:error', { error, target })
   } finally {
+    // Every request releases its own hold on the target, including a read a newer one replaced.
+    markBusy(target, -1)
     if (inflight.get(el)?.controller === controller) {
       inflight.delete(el)
       el.removeAttribute('data-loading')
-      target.removeAttribute('aria-busy')
     }
   }
 }

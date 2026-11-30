@@ -861,6 +861,25 @@ describe('reads vs writes (in-flight policy)', () => {
     expect(document.getElementById('out')!.textContent).toBe('old')
   })
 
+  it('aria-busy stays on a shared target until every request into it has finished', async () => {
+    const release = gated()
+    document.body.innerHTML = `
+      <button id="a" data-get="/a" data-target="#out"></button>
+      <button id="b" data-get="/b" data-target="#out"></button><div id="out"></div>`
+    await tick()
+    document.getElementById('a')!.click()
+    document.getElementById('b')!.click()
+    await tick()
+    const out = document.getElementById('out')!
+    expect(out.getAttribute('aria-busy')).toBe('true')
+    release(0, htmlRes('a'))
+    await settle()
+    expect(out.getAttribute('aria-busy')).toBe('true') // b is still loading
+    release(1, htmlRes('b'))
+    await settle()
+    expect(out.hasAttribute('aria-busy')).toBe(false)
+  })
+
   it('every event detail carries the source element', async () => {
     handler = () => htmlRes('ok')
     document.body.innerHTML = `<div id="t" data-get="/x"></div>`
