@@ -308,7 +308,7 @@ The user sees progress, can't save twice, and the list updates at the moment the
 
 ### Polling: `every`
 
-`data-trigger="every 5s"` repeats a GET on a timer, for status that changes on the server (a job, a certificate, a payment). Intervals need a unit: `500ms`, `5s`, `1m`.
+`data-trigger="every 5s"` repeats a GET on a timer, for status that changes on the server (a job, a certificate, a payment). Intervals need a unit: `500ms`, `5s`, `1m` (at most about 24 days, the browser's timer limit).
 
 ```html
 <!-- Load now, then every 5s. The reply replaces the whole element. -->
@@ -319,7 +319,7 @@ The user sees progress, can't save twice, and the list updates at the moment the
 - **No pile-up.** The next interval starts when the reply has arrived, so a slow server is never sent overlapping polls. A request already running for the element (a click, a slow `load`) isn't interrupted; the poll waits for it.
 - **Errors don't stop it.** A failed poll fires `mini:error` like any request, and the next one runs on schedule.
 - **Paused while the page is hidden** (background tab, minimized window). A poll that came due meanwhile runs as soon as the page is shown again.
-- **The server decides when to stop.** Polling stops when the element leaves the page. With `data-swap="outerHTML"` on the polling element, each reply replaces it: a reply that keeps `every` continues, a reply without it (`<div>Ready</div>`) ends polling. Removing `every` from `data-trigger`, or calling `stop()`, ends it too.
+- **The server decides when to stop.** Polling stops when the element leaves the page (or the `start()` scope). With `data-swap="outerHTML"` on the polling element, each reply replaces it: a reply that keeps `every` continues, a reply without it (`<div>Ready</div>`) ends polling. Removing `every` from `data-trigger`, or calling `stop()`, ends it too. Changing the interval starts a fresh one.
 - **GET only.** Polling a write could repeat it every interval, so `every` on a POST/PUT/PATCH/DELETE element is refused with a console error, as is an invalid interval.
 
 ### Native forms and links: `data-fetch`

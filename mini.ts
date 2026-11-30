@@ -1420,7 +1420,9 @@ function triggers(el: Element): TriggerSpec[] {
     .map(([event, ...mods]) => {
       if (event === 'every') {
         const m = /^(\d+)(ms|s|m)$/.exec(mods[0] ?? '')
-        return { event, delay: 0, every: m ? Number(m[1]) * (m[2] === 'ms' ? 1 : m[2] === 's' ? 1000 : 60_000) : 0 }
+        const ms = m ? Number(m[1]) * (m[2] === 'ms' ? 1 : m[2] === 's' ? 1000 : 60_000) : 0
+        // setTimeout overflows above 2^31-1 ms (~24.8 days) and would fire at once.
+        return { event, delay: 0, every: ms < 2 ** 31 ? ms : 0 }
       }
       const d = mods.map((m) => /^delay:(\d+)(ms|s)?$/.exec(m)).find(Boolean)
       return { event, delay: d ? Number(d[1]) * (d[2] === 's' ? 1000 : 1) : 0 }
@@ -1646,6 +1648,7 @@ function cancelRequest(el: Element) {
 // removed, or on stop(). Polls that come due while the page is hidden wait until it is shown.
 
 interface Poll {
+  ms: number
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -1658,13 +1661,14 @@ function pollInterval(el: Element): number {
 }
 
 function startPoll(el: Element, method: string, ms: number) {
+  if (method === 'GET' && polls.get(el)?.ms === ms) return // already polling at this interval
+  cancelPoll(el) // a changed (or now invalid) interval starts over
   if (method !== 'GET') return console.error(`mini: "every" only polls GET requests, not ${method}`, el)
   if (!ms) {
     const attr = el.getAttribute('data-trigger')
     return console.error(`mini: invalid interval in data-trigger="${attr}" (use e.g. "every 5s")`, el)
   }
-  if (polls.has(el)) return // already polling: a running chain picks up a changed interval
-  const p: Poll = {}
+  const p: Poll = { ms }
   polls.set(el, p)
   nextPoll(el, p)
 }
@@ -1672,8 +1676,9 @@ function startPoll(el: Element, method: string, ms: number) {
 /** True while this chain is the element's current one and it should keep polling. */
 function polling(el: Element, p: Poll): boolean {
   if (polls.get(el) !== p) return false
-  if (el.isConnected && pollInterval(el)) return true
-  polls.delete(el)
+  // Also ends a chain whose element moved out of the start() scope, which unmount never sees.
+  if (started && root.contains(el) && pollInterval(el)) return true
+  cancelPoll(el)
   return false
 }
 
@@ -1683,7 +1688,7 @@ function nextPoll(el: Element, p: Poll) {
     if (!document.hidden) return runPoll(el, p)
     if (!hiddenPolls.size) document.addEventListener('visibilitychange', onVisible)
     hiddenPolls.add(el)
-  }, pollInterval(el))
+  }, p.ms)
 }
 
 function runPoll(el: Element, p: Poll) {
@@ -2113,6 +2118,8 @@ export function mount(node: ParentNode): void {
     const a = el.getAttribute('data-action')
     if (a) for (const s of parseActions(el, a)) listen(s.event)
     const verb = verbOf(el)
+    // Re-mounted after an attribute change: a poll whose "every" (or GET) is gone stops now.
+    if (!verb || !triggers(el).some((t) => t.event === 'every')) cancelPoll(el)
     if (verb) {
       for (const t of triggers(el)) {
         if (t.event === 'load') {

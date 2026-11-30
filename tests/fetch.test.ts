@@ -1140,6 +1140,28 @@ describe('polling (data-trigger="every …")', () => {
     expect(requests.length).toBe(1)
   })
 
+  it('restarts with the new interval when data-trigger changes', async () => {
+    document.body.innerHTML = `<div id="a" data-get="/a" data-trigger="every 60s"></div><div id="b" data-get="/b" data-trigger="every 60s"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    const a = document.getElementById('a')!
+    a.setAttribute('data-trigger', 'click') // off…
+    await vi.advanceTimersByTimeAsync(0)
+    a.setAttribute('data-trigger', 'every 1s') // …and on again: a fresh 1s interval, not the old 60s timer
+    document.getElementById('b')!.setAttribute('data-trigger', 'every 1s') // changed directly
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.map((r) => new URL(r.url).pathname).sort()).toEqual(['/a', '/b'])
+  })
+
+  it('stops when moved out of the start() scope', async () => {
+    stop()
+    document.body.innerHTML = `<div id="app"><div id="p" data-get="/status" data-trigger="every 1s"></div></div>`
+    stop = start(document.getElementById('app')!)
+    await vi.advanceTimersByTimeAsync(0)
+    document.body.append(document.getElementById('p')!) // still connected, but outside the scope
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(0)
+  })
+
   it('pauses while the page is hidden and polls once when it is shown again', async () => {
     document.body.innerHTML = `<div data-get="/status" data-trigger="every 1s"></div>`
     await vi.advanceTimersByTimeAsync(0)
@@ -1160,12 +1182,13 @@ describe('polling (data-trigger="every …")', () => {
         <button data-post="/save" data-trigger="every 1s"></button>
         <form action="/save" method="post" data-fetch data-trigger="every 1s"></form>
         <div data-get="/a" data-trigger="every 5"></div>
-        <div data-get="/b" data-trigger="every soon"></div>`
+        <div data-get="/b" data-trigger="every soon"></div>
+        <div data-get="/c" data-trigger="every 36000m"></div>`
       await vi.advanceTimersByTimeAsync(10_000)
       expect(requests.length).toBe(0)
       const messages = error.mock.calls.map((c) => String(c[0]))
       expect(messages.filter((m) => m.includes('GET')).length).toBe(2)
-      expect(messages.filter((m) => m.includes('interval')).length).toBe(2)
+      expect(messages.filter((m) => m.includes('interval')).length).toBe(3) // 36000m overflows setTimeout
       expect(messages.every((m) => m.startsWith('mini:'))).toBe(true)
     } finally {
       error.mockRestore()
