@@ -1009,3 +1009,189 @@ describe('URL handling', () => {
     expect(new URL(requests[0].url).search).toBe('?scope=all&q=new')
   })
 })
+
+describe('polling (data-trigger="every …")', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /** Make document.hidden report the given value and fire visibilitychange. */
+  function setHidden(hidden: boolean) {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  afterEach(() => {
+    delete (document as { hidden?: boolean }).hidden
+  })
+
+  it('requests on each interval, starting one interval after mount', async () => {
+    let n = 0
+    handler = () => htmlRes(`v${++n}`)
+    document.body.innerHTML = `<div data-get="/status" data-trigger="every 5s"></div>`
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(requests.length).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(requests.length).toBe(1)
+    expect(document.querySelector('div')!.textContent).toBe('v1')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(2)
+    expect(document.querySelector('div')!.textContent).toBe('v2')
+  })
+
+  it('combines with load, and accepts ms and m units', async () => {
+    document.body.innerHTML = `
+      <div id="a" data-get="/a" data-trigger="load, every 200ms"></div>
+      <div id="b" data-get="/b" data-trigger="every 1m"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(['/a'])
+    await vi.advanceTimersByTimeAsync(200)
+    expect(requests.length).toBe(2)
+    await vi.advanceTimersByTimeAsync(60_000 - 200)
+    expect(requests.filter((r) => new URL(r.url).pathname === '/b').length).toBe(1)
+  })
+
+  it('waits for the previous request to finish before counting the next interval', async () => {
+    const gates: ((r: Response) => void)[] = []
+    handler = () => new Promise((resolve) => gates.push(resolve))
+    document.body.innerHTML = `<div data-get="/status" data-trigger="every 1s"></div>`
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(1)
+    await vi.advanceTimersByTimeAsync(5000) // slow server: no pile-up, nothing aborted
+    expect(requests.length).toBe(1)
+    expect(requests[0].signal.aborted).toBe(false)
+    gates[0](htmlRes('done'))
+    await vi.advanceTimersByTimeAsync(999)
+    expect(requests.length).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(requests.length).toBe(2)
+  })
+
+  it('does not interrupt a request already running for the element', async () => {
+    const gates: ((r: Response) => void)[] = []
+    handler = () => new Promise((resolve) => gates.push(resolve))
+    document.body.innerHTML = `<button data-get="/status" data-trigger="click, every 1s"></button>`
+    await vi.advanceTimersByTimeAsync(500)
+    document.querySelector('button')!.click()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(requests.length).toBe(1)
+    expect(requests[0].signal.aborted).toBe(false)
+    gates[0](htmlRes('x'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(2)
+  })
+
+  it('keeps polling after an error', async () => {
+    handler = () => htmlRes('nope', { status: 500 })
+    const errors = vi.fn()
+    document.addEventListener('mini:error', errors)
+    try {
+      document.body.innerHTML = `<div data-get="/status" data-trigger="every 1s"></div>`
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(requests.length).toBe(3)
+      expect(errors).toHaveBeenCalledTimes(3)
+    } finally {
+      document.removeEventListener('mini:error', errors)
+    }
+  })
+
+  it('stops when the element is removed, and when stop() is called', async () => {
+    document.body.innerHTML = `<div id="a" data-get="/a" data-trigger="every 1s"></div><div id="b" data-get="/b" data-trigger="every 1s"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    document.getElementById('a')!.remove()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(['/b'])
+    stop()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(1)
+    stop = start() // restarting resumes polling
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(2)
+  })
+
+  it('stops when an outerHTML reply drops "every", and continues when it keeps it', async () => {
+    let done = false
+    handler = () =>
+      htmlRes(
+        done
+          ? `<div id="s" data-get="/status" data-swap="outerHTML" data-target="this">ready</div>`
+          : `<div id="s" data-get="/status" data-swap="outerHTML" data-target="this" data-trigger="every 1s">pending</div>`,
+      )
+    document.body.innerHTML = `<div id="s" data-get="/status" data-swap="outerHTML" data-target="this" data-trigger="every 1s"></div>`
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(document.getElementById('s')!.textContent).toBe('pending')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(2)
+    done = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(document.getElementById('s')!.textContent).toBe('ready')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(3)
+  })
+
+  it('stops when "every" is removed from data-trigger, and does not double up on re-mount', async () => {
+    document.body.innerHTML = `<div data-get="/status" data-trigger="every 1s"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    const div = document.querySelector('div')!
+    div.setAttribute('data-target', 'this') // unrelated attribute change
+    div.setAttribute('data-trigger', 'every 1s') // re-mounts the element
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(1)
+    div.setAttribute('data-trigger', 'click')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(1)
+  })
+
+  it('restarts with the new interval when data-trigger changes', async () => {
+    document.body.innerHTML = `<div id="a" data-get="/a" data-trigger="every 60s"></div><div id="b" data-get="/b" data-trigger="every 60s"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    const a = document.getElementById('a')!
+    a.setAttribute('data-trigger', 'click') // off…
+    await vi.advanceTimersByTimeAsync(0)
+    a.setAttribute('data-trigger', 'every 1s') // …and on again: a fresh 1s interval, not the old 60s timer
+    document.getElementById('b')!.setAttribute('data-trigger', 'every 1s') // changed directly
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.map((r) => new URL(r.url).pathname).sort()).toEqual(['/a', '/b'])
+  })
+
+  it('stops when moved out of the start() scope', async () => {
+    stop()
+    document.body.innerHTML = `<div id="app"><div id="p" data-get="/status" data-trigger="every 1s"></div></div>`
+    stop = start(document.getElementById('app')!)
+    await vi.advanceTimersByTimeAsync(0)
+    document.body.append(document.getElementById('p')!) // still connected, but outside the scope
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests.length).toBe(0)
+  })
+
+  it('pauses while the page is hidden and polls once when it is shown again', async () => {
+    document.body.innerHTML = `<div data-get="/status" data-trigger="every 1s"></div>`
+    await vi.advanceTimersByTimeAsync(0)
+    setHidden(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(requests.length).toBe(0)
+    setHidden(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(requests.length).toBe(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests.length).toBe(2)
+  })
+
+  it('refuses to poll writes and invalid intervals, with a console error', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      document.body.innerHTML = `
+        <button data-post="/save" data-trigger="every 1s"></button>
+        <form action="/save" method="post" data-fetch data-trigger="every 1s"></form>
+        <div data-get="/a" data-trigger="every 5"></div>
+        <div data-get="/b" data-trigger="every soon"></div>
+        <div data-get="/c" data-trigger="every 36000m"></div>`
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(requests.length).toBe(0)
+      const messages = error.mock.calls.map((c) => String(c[0]))
+      expect(messages.filter((m) => m.includes('GET')).length).toBe(2)
+      expect(messages.filter((m) => m.includes('interval')).length).toBe(3) // 36000m overflows setTimeout
+      expect(messages.every((m) => m.startsWith('mini:'))).toBe(true)
+    } finally {
+      error.mockRestore()
+    }
+  })
+})

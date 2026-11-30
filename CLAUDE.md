@@ -49,7 +49,7 @@ A personal, single-file UI library. `mini.ts` is the entire library. Keep it tha
 Nothing below is built yet. Add an item only when a real project needs it.
 
 - `data-push-url` / history support for fetch swaps
-- Polling triggers (`every 5s`) and key filters (`keyup[Enter]`)
+- Key filters (`keyup[Enter]`)
 - Out-of-band swaps (several targets from one response)
 - A `ref()` directive for element references in templates
 - Scoped styles for light-DOM components

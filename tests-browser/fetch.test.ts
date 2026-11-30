@@ -114,3 +114,14 @@ it('an expired session navigates the whole page, for api calls', async () => {
   expect(error.name).toBe('ApiError')
   await waitFor(() => expect(iframe.contentWindow!.location.pathname).toBe('/test-api/login'), 5000)
 })
+
+it('polls a real endpoint until the reply drops "every"', async () => {
+  const key = String(Math.random())
+  document.body.innerHTML = `<div id="status" data-get="/test-api/poll?key=${key}&until=3" data-target="this"
+    data-swap="outerHTML" data-trigger="load, every 50ms"></div>`
+  await waitFor(() => expect(document.getElementById('status')!.textContent).toBe('ready 3'))
+  await new Promise((r) => setTimeout(r, 200))
+  const count = await (await fetch(`/test-api/count?key=poll:${key}`)).text()
+  expect(count).toBe('3')
+  expect(document.getElementById('status')!.textContent).toBe('ready 3')
+})
