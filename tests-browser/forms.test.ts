@@ -62,6 +62,33 @@ it('uploads files as real multipart/form-data', async () => {
   expect(echo().body).toContain('Report')
 })
 
+it('a file input outside any form uploads its file as multipart/form-data', async () => {
+  document.body.innerHTML = `<input type="file" name="doc" data-post="/test-api/echo" data-target="#out"><div id="out"></div>`
+  const dt = new DataTransfer()
+  dt.items.add(new File(['lone file'], 'lone.txt', { type: 'text/plain' }))
+  const input = document.querySelector<HTMLInputElement>('input[type=file]')!
+  input.files = dt.files
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  await waitFor(() => echo())
+  expect(echo().contentType).toMatch(/^multipart\/form-data; boundary=/)
+  expect(echo().body).toContain('filename="lone.txt"')
+  expect(echo().body).toContain('lone file')
+})
+
+it('a file field in a urlencoded form sends its file name, like a native submit', async () => {
+  document.body.innerHTML = `
+    <form action="/test-api/echo" method="post" data-fetch data-target="#out">
+      <input type="file" name="doc"><input name="title" value="Report"><button>Send</button>
+    </form><div id="out"></div>`
+  const dt = new DataTransfer()
+  dt.items.add(new File(['x'], 'name only.txt'))
+  document.querySelector<HTMLInputElement>('input[type=file]')!.files = dt.files
+  await userEvent.click(document.querySelector('button')!)
+  await waitFor(() => echo())
+  expect(echo().contentType).toContain('application/x-www-form-urlencoded')
+  expect(echo().body).toBe('doc=name+only.txt&title=Report')
+})
+
 it('a real double-click on Save reaches the server once', async () => {
   const key = `dbl-${Date.now()}`
   document.body.innerHTML = `
