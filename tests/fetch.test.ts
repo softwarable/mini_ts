@@ -306,6 +306,15 @@ describe('api', () => {
     expect(await api.post('/stream', stream, { duplex: 'half' })).toBe('streamed')
   })
 
+  it('an empty JSON body is undefined, not a parse error', async () => {
+    handler = () => new Response('', { headers: { 'Content-Type': 'application/json' } })
+    expect(await api.post('/x', {})).toBeUndefined()
+    handler = () => new Response('', { status: 500, headers: { 'Content-Type': 'application/json' } })
+    const err = (await api.get('/x').catch((e: unknown) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.data).toBeUndefined()
+  })
+
   it('handles 204 and text responses', async () => {
     handler = () => new Response(null, { status: 204 })
     expect(await api.delete('/x')).toBeUndefined()

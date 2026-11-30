@@ -428,7 +428,7 @@ catch (e) { if (e instanceof ApiError && e.status === 422) console.log(e.data) }
 - **CSRF:** non-GET calls to your own origin get the CSRF header, following the same rules as above.
 - **Redirects:** if a call was redirected to an **HTML** page (typically the login page after a session expired), the api navigates the window there and throws an `ApiError`. A redirect that ends in JSON is returned normally.
 
-JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204 returns `undefined`.
+JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204, or an empty body labelled JSON, returns `undefined`.
 
 `resource()` turns an async call into signals. It's the easy way to fetch data and loop over it:
 

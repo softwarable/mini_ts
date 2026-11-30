@@ -1830,7 +1830,9 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Api
     location.href = res.url
     throw new ApiError(res.status, undefined, res, `Redirected to ${res.url}`)
   }
-  const data = res.status === 204 ? undefined : type.includes('json') ? await res.json() : await res.text()
+  const text = res.status === 204 ? '' : await res.text()
+  // An empty body is no data, even when the server labels it JSON.
+  const data = type.includes('json') || res.status === 204 ? (text ? JSON.parse(text) : undefined) : text
   if (!res.ok) throw new ApiError(res.status, data, res)
   return data as T
 }
