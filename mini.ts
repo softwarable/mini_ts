@@ -1773,6 +1773,8 @@ export class ApiError extends Error {
 export interface ApiOptions extends Omit<RequestInit, 'body' | 'method'> {
   /** Query parameters appended to the URL (null/undefined values are skipped). */
   query?: Record<string, string | number | boolean | null | undefined>
+  /** Required by fetch() when the body is a ReadableStream (not yet in TypeScript's RequestInit). */
+  duplex?: 'half'
 }
 
 async function request<T>(method: string, url: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {

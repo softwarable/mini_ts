@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, type ApiOptions, api,behavior, config, resource, signal, start, swap, tick, trigger } from '../mini'
+import { ApiError, api, behavior, config, resource, signal, start, swap, tick, trigger } from '../mini'
 
 type Handler = (req: Request) => Response | Promise<Response>
 let handler: Handler
@@ -288,7 +288,7 @@ describe('api', () => {
     // Streaming uploads need `duplex: 'half'`, passed through like any other fetch option.
     handler = async (req) => new Response(await req.text(), { headers: { 'Content-Type': 'text/plain' } })
     const stream = new Blob(['streamed']).stream()
-    expect(await api.post('/stream', stream, { duplex: 'half' } as ApiOptions)).toBe('streamed')
+    expect(await api.post('/stream', stream, { duplex: 'half' })).toBe('streamed')
   })
 
   it('handles 204 and text responses', async () => {
