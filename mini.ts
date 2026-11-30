@@ -1795,7 +1795,7 @@ export interface ApiOptions extends Omit<RequestInit, 'body' | 'method'> {
 
 async function request<T>(method: string, url: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
   const { query, headers, ...init } = opts
-  const u = resolveUrl(/^https?:\/\//.test(url) ? url : config.baseUrl + url)
+  const u = resolveUrl(/^(https?:)?\/\//i.test(url) ? url : config.baseUrl + url)
   for (const [k, v] of Object.entries(query ?? {})) if (v != null) u.searchParams.append(k, String(v))
   const full = u.href
   const h = new Headers({ Accept: 'application/json', ...requestHeaders(method, full) })

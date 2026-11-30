@@ -425,6 +425,7 @@ try { await api.post('/users', {}) }
 catch (e) { if (e instanceof ApiError && e.status === 422) console.log(e.data) }
 ```
 
+- **`baseUrl`:** it is put in front of every URL except absolute ones (`https://…`, `http://…` in any case, or protocol-relative `//host/…`).
 - **CSRF:** non-GET calls to your own origin get the CSRF header, following the same rules as above.
 - **Redirects:** if a call was redirected to an **HTML** page (typically the login page after a session expired), the api navigates the window there and throws an `ApiError`. A redirect that ends in JSON is returned normally.
 

@@ -306,6 +306,18 @@ describe('api', () => {
     expect(await api.post('/stream', stream, { duplex: 'half' })).toBe('streamed')
   })
 
+  it('absolute URLs skip baseUrl, in any case and protocol-relative', async () => {
+    config.baseUrl = '/api'
+    await api.get('HTTPS://other.example/a')
+    await api.get('//cdn.example/b')
+    await api.get('/c')
+    expect(requests.map((r) => r.url)).toEqual([
+      'https://other.example/a',
+      `${location.protocol}//cdn.example/b`,
+      `${location.origin}/api/c`,
+    ])
+  })
+
   it('an empty JSON body is undefined, not a parse error', async () => {
     handler = () => new Response('', { headers: { 'Content-Type': 'application/json' } })
     expect(await api.post('/x', {})).toBeUndefined()
