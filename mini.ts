@@ -470,10 +470,11 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
 
     if (i === strings.length - 1) break
 
-    // A hole right after "</", or after "<" when the rest of a tag follows, is a tag name.
-    // (A "<" in text before a value, as in `a <${n} b`, is still text.)
+    // A hole right after "</" is a tag name. So is one right after "<" when the rest of the template
+    // reaches ">" before any "<" (skipping quoted values). A "<" in text, as in `a <${n} b`, stays text.
     const tagName =
-      state === S.Text && (s.endsWith('</') || (s.endsWith('<') && /^(\s*\/?>|\s+[\w:-]+=)/.test(strings[i + 1])))
+      state === S.Text &&
+      (s.endsWith('</') || (s.endsWith('<') && /^(?:[^<>"']|"[^"]*"|'[^']*')*>/.test(strings.slice(i + 1).join(''))))
 
     // Place a marker for hole i based on where the scanner is.
     if (state === S.Text && !tagName) {

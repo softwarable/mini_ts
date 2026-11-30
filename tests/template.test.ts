@@ -186,6 +186,13 @@ describe('errors', () => {
     expect(() => render(html`<${tag} />`, root)).toThrow(/not supported in a tag name/)
     expect(() => render(html`<p>x</${tag}>`, root)).toThrow(/not supported in a tag name/)
     expect(() => render(html`<${tag} class="a"></p>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} disabled />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} class = "a" />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} title="a<b">x</p>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} .value=${1} @click=${() => {}} ?hidden=${true}>`, root)).toThrow(
+      /not supported in a tag name/,
+    )
+    expect(() => render(html`<${tag}\n  class=${'a'}\n>x</p>`, root)).toThrow(/not supported in a tag name/)
     // `a <${n} b` (text) is covered in tests-browser/templates.test.ts: happy-dom misparses it.
   })
 

@@ -61,7 +61,7 @@ The first `render` into a container replaces its content. Later calls update onl
 
 Signals can be used directly in text and attribute bindings: `${count}` is the same as `${count.value}`. Property (`.x`) and event (`@x`) bindings pass the signal object itself.
 
-Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`. A `<` in text right before a value (`a <${n} b`) is still text.
+Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`. A `<` in text right before a value (`a <${n} b`) is still text, unless a `>` follows before the next `<`: then it reads as a tag name.
 
 ### Loops and conditions
 
