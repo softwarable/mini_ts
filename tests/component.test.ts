@@ -295,6 +295,35 @@ describe('Component', () => {
     expect(text(el.shadowRoot)).toBe('2')
   })
 
+  it('a failed first render is reported; mounted() still runs and a later change renders', async () => {
+    const report = vi.fn()
+    vi.stubGlobal('reportError', report)
+    try {
+      const ready = signal(false)
+      const log: string[] = []
+      class Flaky extends Component {
+        render() {
+          if (!ready.value) throw new Error('not ready')
+          return html`ready`
+        }
+        mounted() {
+          log.push('mounted')
+        }
+      }
+      const t = tag('x-flaky')
+      define(t, Flaky)
+      const el = document.createElement(t)
+      document.body.append(el)
+      expect(report).toHaveBeenCalledOnce()
+      expect(log).toEqual(['mounted'])
+      ready.value = true
+      await tick()
+      expect(text(el.shadowRoot)).toBe('ready')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('does not lose updates when reconnected with an old render pending', async () => {
     class Counter extends Component {
       count = signal(0)

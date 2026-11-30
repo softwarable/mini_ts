@@ -1139,7 +1139,9 @@ export class Component extends HTMLElement {
         },
       )
       this.#effect = fx
-      fx.run()
+      // Like later renders, a failing first render is reported rather than thrown, so the rest of
+      // connect (mounted) still runs and a later change can render it.
+      fx.runSafely()
     }
     // Fallback when constructable stylesheets are unavailable (after render, which clears the root once).
     const ctor = this.constructor as unknown as ComponentClass

@@ -133,7 +133,7 @@ define('todo-item', TodoItem)
 ```
 
 - **Props:** attribute names are the kebab-case of the prop name (`maxItems` → `max-items`). Removing an attribute resets the prop to its default. Declare types with `declare x: T` (no runtime field). Class-field defaults (`label = 'x'`) also work.
-- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect.
+- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect. A render that throws is reported (`reportError`, so it shows in the console) instead of thrown. This applies to the first render too, so `mounted()` still runs, possibly with nothing rendered, and the next change to what `render()` read tries again.
 - **Shadow vs light DOM:** shadow DOM is the default. Set `static shadow = false` to render into the element itself so it uses page CSS. `static styles` apply only with shadow DOM.
 - **Waiting for a render in tests:** `await tick()`.
 
