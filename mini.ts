@@ -1588,14 +1588,20 @@ function insert(el: Element | null, markup: string, mode: SwapMode, select?: str
   }
   // After the main part, so an out-of-band part also updates what the main swap inserted.
   let changed = false
+  // A bad part (missing id, unknown mode) is logged and skipped, so it can't stop the others.
   for (const o of oob) {
+    let m = o.getAttribute('data-swap-oob') || 'outerHTML'
+    if (m === 'true') m = 'outerHTML'
+    if (m === 'none') continue
+    if (!SWAP_MODES.includes(m)) {
+      console.error(`mini: unknown data-swap-oob mode "${m}"`)
+      continue
+    }
     const dest = o.id && document.getElementById(o.id)
     if (!dest) {
       console.error(`mini: data-swap-oob needs an id that is on the page, got "${o.id}"`)
       continue
     }
-    let m = o.getAttribute('data-swap-oob') || 'outerHTML'
-    if (m === 'true') m = 'outerHTML'
     o.removeAttribute('data-swap-oob')
     const part = document.createDocumentFragment()
     // outerHTML puts the element itself in; other modes use it as an envelope for its children.
@@ -1606,6 +1612,8 @@ function insert(el: Element | null, markup: string, mode: SwapMode, select?: str
   }
   return main || changed
 }
+
+const SWAP_MODES = ['innerHTML', 'outerHTML', 'beforebegin', 'afterbegin', 'beforeend', 'afterend', 'delete']
 
 function place(el: Element, frag: DocumentFragment, mode: SwapMode) {
   const nodes = [...frag.childNodes]

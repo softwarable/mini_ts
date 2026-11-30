@@ -1276,6 +1276,35 @@ describe('out-of-band swaps (data-swap-oob)', () => {
     }
   })
 
+  it('"none" skips a part; an unknown mode is a console error; neither stops the rest', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      handler = () =>
+        htmlRes(`<p>sent</p>
+          <section id="status" data-swap-oob="none">skipped</section>
+          <ul id="checklist" data-swap-oob="beforend"><li>typo</li></ul>
+          <aside id="side" data-swap-oob>new side</aside>`)
+      document.body.innerHTML = page + `<aside id="side">old side</aside>`
+      const after = detailOf('mini:after')
+      const failed = vi.fn()
+      document.addEventListener('mini:error', failed, { once: true })
+      await trigger(document.querySelector('button')!)
+      expect(document.getElementById('status')!.textContent!.trim()).toBe('sent')
+      expect(document.getElementById('checklist')!.textContent).toBe('old')
+      expect(document.getElementById('side')!.textContent).toBe('new side')
+      expect(failed).not.toHaveBeenCalled()
+      expect((await after).swapped).toBe(true)
+      expect(error).toHaveBeenCalledOnce()
+      expect(String(error.mock.calls[0][0])).toMatch(/^mini: .*beforend/)
+      // A reply whose only out-of-band part is "none" changes nothing.
+      document.body.innerHTML = `<div id="t">keep</div>`
+      expect(swap('#t', '<div id="t" data-swap-oob="none">x</div>', 'none')).toBe(false)
+      expect(document.getElementById('t')!.textContent).toBe('keep')
+    } finally {
+      error.mockRestore()
+    }
+  })
+
   it('applies with a listed error status, not with an unlisted one', async () => {
     handler = () => htmlRes(`<p>invalid</p><ul id="checklist" data-swap-oob><li>flagged</li></ul>`, { status: 422 })
     document.body.innerHTML = page.replace('data-target="#status"', 'data-target="#status" data-swap-error="422"')

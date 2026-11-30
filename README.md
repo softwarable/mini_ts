@@ -346,7 +346,7 @@ One reply can update several places. The main part goes into the target as usual
 - **Order:** out-of-band parts are swapped after the main part, so they can update something the main swap inserted.
 - **They still apply** with `data-swap="none"` (a button whose reply only updates other panels), with an error status listed in `data-swap-error`, and when a write finishes after its target left the page (a closed dialog). They don't apply for an unlisted error status: then nothing from the reply is used.
 - `data-select` applies to the rest of the reply, after the out-of-band parts are taken out.
-- **A missing id** is a `mini:` console error. The rest of the reply is still applied.
+- **`none`** skips that part. **A missing id or an unknown mode** is a `mini:` console error. Either way, the rest of the reply is still applied.
 - Content swapped in this way is activated like any other: behaviors, actions and fetch attributes work straight away.
 - `swap()` from code handles `data-swap-oob` the same way.
 
