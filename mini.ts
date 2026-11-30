@@ -1340,6 +1340,7 @@ function runActions(e: Event, el: Element, attr: string) {
 //   <button data-get="/users" data-target="#list">Load</button>
 //   <form data-post="/users" data-target="#list" data-swap="beforeend">…</form>
 //   <input name="q" data-get="/search" data-trigger="input delay:300ms" data-target="#results">
+//   <div data-get="/status" data-trigger="load, every 5s"></div>
 //   <form action="/items/42" method="post" data-fetch data-target="#item">…</form>
 
 export interface CsrfConfig {
@@ -1395,6 +1396,8 @@ const VERB_SELECTOR = VERBS.map((v) => `[data-${v}]`).join(',') + ',[data-fetch]
 interface TriggerSpec {
   event: string
   delay: number
+  /** For "every 5s": the interval in ms (0 when invalid). */
+  every?: number
 }
 
 const triggerCache = new Map<string, TriggerSpec[]>()
@@ -1415,6 +1418,10 @@ function triggers(el: Element): TriggerSpec[] {
     .map((part) => part.trim().split(/\s+/))
     .filter((words) => words[0])
     .map(([event, ...mods]) => {
+      if (event === 'every') {
+        const m = /^(\d+)(ms|s|m)$/.exec(mods[0] ?? '')
+        return { event, delay: 0, every: m ? Number(m[1]) * (m[2] === 'ms' ? 1 : m[2] === 's' ? 1000 : 60_000) : 0 }
+      }
       const d = mods.map((m) => /^delay:(\d+)(ms|s)?$/.exec(m)).find(Boolean)
       return { event, delay: d ? Number(d[1]) * (d[2] === 's' ? 1000 : 1) : 0 }
     })
@@ -1623,12 +1630,85 @@ function markBusy(target: Element, delta: 1 | -1) {
   }
 }
 
-/** The element left the page: drop its unsent (delayed) request and abort an in-flight read. */
+/** The element left the page: stop polling, drop its unsent (delayed) request and abort an in-flight read. */
 function cancelRequest(el: Element) {
+  cancelPoll(el)
   clearTimeout(timers.get(el))
   timers.delete(el)
   const req = inflight.get(el)
   if (req?.method === 'GET') req.controller.abort()
+}
+
+// ---- Polling (data-trigger="every 5s") ----------------------------------------
+//
+// One chain per element: wait an interval, request, wait for the reply, repeat. It stops when
+// the element leaves the page (an outerHTML reply without "every" ends it), when "every" is
+// removed, or on stop(). Polls that come due while the page is hidden wait until it is shown.
+
+interface Poll {
+  timer?: ReturnType<typeof setTimeout>
+}
+
+const polls = new WeakMap<Element, Poll>()
+const hiddenPolls = new Set<Element>()
+
+/** The element's current polling interval in ms; 0 when it has none or isn't a GET. */
+function pollInterval(el: Element): number {
+  return (verbOf(el)?.[0] === 'GET' && triggers(el).find((t) => t.event === 'every')?.every) || 0
+}
+
+function startPoll(el: Element, method: string, ms: number) {
+  if (method !== 'GET') return console.error(`mini: "every" only polls GET requests, not ${method}`, el)
+  if (!ms) {
+    const attr = el.getAttribute('data-trigger')
+    return console.error(`mini: invalid interval in data-trigger="${attr}" (use e.g. "every 5s")`, el)
+  }
+  if (polls.has(el)) return // already polling: a running chain picks up a changed interval
+  const p: Poll = {}
+  polls.set(el, p)
+  nextPoll(el, p)
+}
+
+/** True while this chain is the element's current one and it should keep polling. */
+function polling(el: Element, p: Poll): boolean {
+  if (polls.get(el) !== p) return false
+  if (el.isConnected && pollInterval(el)) return true
+  polls.delete(el)
+  return false
+}
+
+function nextPoll(el: Element, p: Poll) {
+  if (!polling(el, p)) return
+  p.timer = setTimeout(() => {
+    if (!document.hidden) return runPoll(el, p)
+    if (!hiddenPolls.size) document.addEventListener('visibilitychange', onVisible)
+    hiddenPolls.add(el)
+  }, pollInterval(el))
+}
+
+function runPoll(el: Element, p: Poll) {
+  if (!polling(el, p)) return
+  // Don't interrupt a request already running for the element (a click, a slow load):
+  // wait for it, then a full interval.
+  const next = () => nextPoll(el, p)
+  ;(inflight.get(el)?.promise ?? trigger(el)).then(next, next)
+}
+
+function onVisible() {
+  if (document.hidden) return
+  document.removeEventListener('visibilitychange', onVisible)
+  const due = [...hiddenPolls]
+  hiddenPolls.clear()
+  for (const el of due) {
+    const p = polls.get(el)
+    if (p) runPoll(el, p)
+  }
+}
+
+function cancelPoll(el: Element) {
+  clearTimeout(polls.get(el)?.timer)
+  polls.delete(el)
+  if (hiddenPolls.delete(el) && !hiddenPolls.size) document.removeEventListener('visibilitychange', onVisible)
 }
 
 /**
@@ -2022,7 +2102,7 @@ function listen(type: string) {
 }
 
 /**
- * Activate data-behavior, data-action and data-get/… (load triggers) inside a
+ * Activate data-behavior, data-action and data-get/… (load and every triggers) inside a
  * subtree. Called automatically for new DOM after start(); safe to repeat.
  */
 export function mount(node: ParentNode): void {
@@ -2032,14 +2112,16 @@ export function mount(node: ParentNode): void {
     if (el.hasAttribute('data-behavior')) mountBehaviors(el)
     const a = el.getAttribute('data-action')
     if (a) for (const s of parseActions(el, a)) listen(s.event)
-    if (verbOf(el)) {
+    const verb = verbOf(el)
+    if (verb) {
       for (const t of triggers(el)) {
         if (t.event === 'load') {
           if (!loaded.has(el)) {
             loaded.add(el)
             void trigger(el)
           }
-        } else listen(t.event)
+        } else if (t.event === 'every') startPoll(el, verb[0], t.every!)
+        else listen(t.event)
       }
     }
   }

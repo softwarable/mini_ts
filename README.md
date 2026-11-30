@@ -195,6 +195,9 @@ The server returns **HTML fragments**. mini sends the request when something hap
 <!-- Load as soon as it's on the page -->
 <section data-get="/stats" data-trigger="load">Loading…</section>
 
+<!-- Load now, then refresh every 5 seconds -->
+<section data-get="/status" data-trigger="load, every 5s">Loading…</section>
+
 <!-- Ask first, then DELETE and remove the row -->
 <button data-delete="/todos/3" data-target="closest li" data-swap="outerHTML" data-confirm="Delete?">×</button>
 
@@ -209,7 +212,7 @@ The server returns **HTML fragments**. mini sends the request when something hap
 |---|---|
 | `data-get` `data-post` `data-put` `data-patch` `data-delete` | Method + URL (empty = current URL) |
 | `data-fetch` | On a `<form>` or `<a>`: take the method and URL from the native `method`/`action` or `href` ([below](#native-forms-and-links-data-fetch)) |
-| `data-trigger` | Event(s), comma-separated, optional `delay:300ms` (debounce). Special: `load`. Default: `submit` for forms, `change` for inputs, `click` otherwise |
+| `data-trigger` | Event(s), comma-separated, optional `delay:300ms` (debounce). Special: `load`, and `every 5s` ([polling](#polling-every)). Default: `submit` for forms, `change` for inputs, `click` otherwise |
 | `data-target` | Where the reply goes: CSS selector, `this` (default), `closest <sel>`, `find <sel>` |
 | `data-swap` | How it goes in: `innerHTML` (default), `outerHTML`, `beforebegin`, `afterbegin`, `beforeend`, `afterend`, `delete`, `none` |
 | `data-select` | Only use the matching elements from the reply |
@@ -302,6 +305,22 @@ dialog.addEventListener('mini:after', () => dialog.close())
 ```
 
 The user sees progress, can't save twice, and the list updates at the moment the dialog closes, not a few seconds later in the middle of something else.
+
+### Polling: `every`
+
+`data-trigger="every 5s"` repeats a GET on a timer, for status that changes on the server (a job, a certificate, a payment). Intervals need a unit: `500ms`, `5s`, `1m`.
+
+```html
+<!-- Load now, then every 5s. The reply replaces the whole element. -->
+<div data-get="/status" data-target="this" data-swap="outerHTML" data-trigger="load, every 5s">Checking…</div>
+```
+
+- **The first poll is one interval after the element appears.** Add `load` to also request right away. Combine with events too: `click, every 30s`.
+- **No pile-up.** The next interval starts when the reply has arrived, so a slow server is never sent overlapping polls. A request already running for the element (a click, a slow `load`) isn't interrupted; the poll waits for it.
+- **Errors don't stop it.** A failed poll fires `mini:error` like any request, and the next one runs on schedule.
+- **Paused while the page is hidden** (background tab, minimized window). A poll that came due meanwhile runs as soon as the page is shown again.
+- **The server decides when to stop.** Polling stops when the element leaves the page. With `data-swap="outerHTML"` on the polling element, each reply replaces it: a reply that keeps `every` continues, a reply without it (`<div>Ready</div>`) ends polling. Removing `every` from `data-trigger`, or calling `stop()`, ends it too.
+- **GET only.** Polling a write could repeat it every interval, so `every` on a POST/PUT/PATCH/DELETE element is refused with a console error, as is an invalid interval.
 
 ### Native forms and links: `data-fetch`
 

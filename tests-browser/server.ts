@@ -65,6 +65,16 @@ export function testApi(): Plugin {
           await delay(Number(url.searchParams.get('ms') ?? 300))
           return send(res, 200, `<p class="saved">saved ${counters.get(key)}</p>`)
         }
+        // A status that is "pending" for the first `until` polls, then "ready" without "every".
+        if (path === '/poll') {
+          const key = 'poll:' + (url.searchParams.get('key') ?? 'default')
+          const n = (counters.get(key) ?? 0) + 1
+          counters.set(key, n)
+          const done = n >= Number(url.searchParams.get('until') ?? 3)
+          const self = `/test-api/poll?${esc(url.searchParams.toString())}`
+          const trig = done ? '' : ' data-trigger="every 50ms"'
+          return send(res, 200, `<div id="status" data-get="${self}" data-target="this" data-swap="outerHTML"${trig}>${done ? 'ready' : 'pending'} ${n}</div>`)
+        }
         if (path === '/count') return send(res, 200, String(counters.get(url.searchParams.get('key') ?? 'default') ?? 0), 'text/plain')
 
         // Server-side validation: 422 with the re-rendered form.
