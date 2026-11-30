@@ -1127,6 +1127,19 @@ export class Component extends HTMLElement {
     this.#reflecting = false
   }
 
+  /**
+   * Without constructable stylesheets, styles go in a <style> at the top of the shadow root. Checked after
+   * each render: the first successful render clears the root, even when it follows a failed one.
+   */
+  #fallbackStyle(root: Element | ShadowRoot) {
+    const ctor = this.constructor as unknown as ComponentClass
+    if (canAdopt || !ctor.shadow || !ctor.styles || root.querySelector('style[data-mini]')) return
+    const style = document.createElement('style')
+    style.dataset.mini = ''
+    style.textContent = ctor.styles
+    root.prepend(style)
+  }
+
   connectedCallback() {
     this.#adoptOwnProps()
     for (const [name, v] of this.#early) (this as any)[name] = v
@@ -1138,6 +1151,7 @@ export class Component extends HTMLElement {
       const fx = new Effect(
         () => {
           render(this.render!(), root, { host: this })
+          this.#fallbackStyle(root)
           untrack(() => this.updated?.())
         },
         (run) => {
@@ -1154,14 +1168,7 @@ export class Component extends HTMLElement {
       // connect (mounted) still runs and a later change can render it.
       fx.runSafely()
     }
-    // Fallback when constructable stylesheets are unavailable (after render, which clears the root once).
-    const ctor = this.constructor as unknown as ComponentClass
-    if (ctor.shadow && ctor.styles && !canAdopt && !root.querySelector('style[data-mini]')) {
-      const style = document.createElement('style')
-      style.dataset.mini = ''
-      style.textContent = ctor.styles
-      root.prepend(style)
-    }
+    this.#fallbackStyle(root)
     const c = untrack(() => this.mounted?.())
     if (typeof c === 'function') this.#cleanup = c
   }

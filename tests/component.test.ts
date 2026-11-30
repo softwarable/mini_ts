@@ -324,6 +324,40 @@ describe('Component', () => {
     }
   })
 
+  it('keeps the fallback <style> when a failed first render recovers', async () => {
+    // Load a fresh copy of the library with constructable stylesheets hidden, so it uses the <style> fallback.
+    let owner = CSSStyleSheet.prototype
+    while (!Object.hasOwn(owner, 'replaceSync')) owner = Object.getPrototypeOf(owner)
+    const replaceSync = Object.getOwnPropertyDescriptor(owner, 'replaceSync')!
+    delete (owner as any).replaceSync
+    vi.resetModules()
+    const m = await import('../mini').finally(() => Object.defineProperty(owner, 'replaceSync', replaceSync))
+    vi.stubGlobal('reportError', () => {})
+    try {
+      const ready = m.signal(false)
+      class FlakyStyled extends m.Component {
+        static styles = m.css`p { color: red; }`
+        render() {
+          if (!ready.value) throw new Error('not ready')
+          return m.html`<p>ready</p>`
+        }
+      }
+      const t = tag('x-flaky-styled')
+      m.define(t, FlakyStyled)
+      const el = document.createElement(t)
+      document.body.append(el)
+      const root = el.shadowRoot!
+      expect(root.adoptedStyleSheets).toHaveLength(0)
+      expect(root.querySelector('style[data-mini]')).not.toBeNull()
+      ready.value = true
+      await m.tick()
+      expect(root.querySelector('style[data-mini]')?.textContent).toContain('color: red')
+      expect(text(root)).toContain('ready')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('does not lose updates when reconnected with an old render pending', async () => {
     class Counter extends Component {
       count = signal(0)
