@@ -234,7 +234,7 @@ Every request goes through the same steps. If you understand these, you understa
    - `data-vals` adds extra values.
    - **Only GET puts values in the query string.** Values are added before any `#fragment`. An explicit `data-get="/search?scope=all"` keeps its own query and adds the fields. A `data-fetch` GET form replaces the action's query with its fields, as a native submit would.
    - **Every other method, DELETE included, sends them in the request body.** That way form data (hidden tokens, record fields, what the user typed) never ends up in URLs, server access logs, browser history or monitoring tools. Make sure your server reads DELETE parameters from the body; some server stacks only parse form bodies for POST.
-   - The body is urlencoded, or multipart when the effective enctype is `multipart/form-data` (the clicked button's `formenctype`, else the form's `enctype`, case-insensitive).
+   - The body is urlencoded, or multipart when the effective enctype is `multipart/form-data` (the clicked button's `formenctype`, else the form's `enctype`, case-insensitive). In a urlencoded body a file field sends only its file name, as a native submit does. A file input outside any form has no enctype, so it is sent as multipart when it has files.
 5. **Add headers.** `X-Mini-Request: true`, `X-Mini-Target: <target id>`, `config.headers`, and a [CSRF token](#csrf-protection) for same-origin non-GET requests. Your server can use `X-Mini-Request` to return a fragment instead of a full page.
 6. **Send.** While it's pending, the element has `data-loading` and the target has `aria-busy="true"`, so you can style loading states with CSS. What happens to a request that's still pending depends on whether it only reads or also writes ([reads and writes](#reads-writes-and-double-submits)).
 7. **Read the reply.** The first matching rule wins:
@@ -428,7 +428,7 @@ catch (e) { if (e instanceof ApiError && e.status === 422) console.log(e.data) }
 - **CSRF:** non-GET calls to your own origin get the CSRF header, following the same rules as above.
 - **Redirects:** if a call was redirected to an **HTML** page (typically the login page after a session expired), the api navigates the window there and throws an `ApiError`. A redirect that ends in JSON is returned normally.
 
-JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings and `Blob`s are sent as-is. Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204 returns `undefined`.
+JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204 returns `undefined`.
 
 `resource()` turns an async call into signals. It's the easy way to fetch data and loop over it:
 

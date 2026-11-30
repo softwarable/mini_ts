@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api, behavior, config, resource, signal, start, swap, tick, trigger } from '../mini'
+import { ApiError, type ApiOptions, api,behavior, config, resource, signal, start, swap, tick, trigger } from '../mini'
 
 type Handler = (req: Request) => Response | Promise<Response>
 let handler: Handler
@@ -277,6 +277,18 @@ describe('api', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(422)
     expect(err.data).toEqual({ errors: { name: 'required' } })
+  })
+
+  it('sends binary bodies as-is instead of JSON-encoding them', async () => {
+    handler = async (req) => jsonRes([...new Uint8Array(await req.arrayBuffer())])
+    expect(await api.post('/bin', new Uint8Array([1, 2, 3]))).toEqual([1, 2, 3])
+    expect(await api.put('/bin', new DataView(new Uint8Array([4, 5]).buffer))).toEqual([4, 5])
+    expect(await api.patch('/bin', new Uint8Array([6]).buffer)).toEqual([6])
+    for (const req of requests) expect(req.headers.get('Content-Type')).not.toBe('application/json')
+    // Streaming uploads need `duplex: 'half'`, passed through like any other fetch option.
+    handler = async (req) => new Response(await req.text(), { headers: { 'Content-Type': 'text/plain' } })
+    const stream = new Blob(['streamed']).stream()
+    expect(await api.post('/stream', stream, { duplex: 'half' } as ApiOptions)).toBe('streamed')
   })
 
   it('handles 204 and text responses', async () => {
@@ -624,6 +636,38 @@ describe('request bodies', () => {
     await settle()
     for (const req of requests) expect(req.headers.get('Content-Type')).toMatch(/^multipart\/form-data/)
     expect(requests.length).toBe(3)
+  })
+
+  it('a file input outside any form uploads its files as multipart', async () => {
+    document.body.innerHTML = '<input type="file" name="doc" multiple data-post="/upload" data-swap="none">'
+    await tick()
+    const input = document.querySelector('input')!
+    const dt = new DataTransfer()
+    dt.items.add(new File(['hello'], 'a.txt'))
+    dt.items.add(new File(['bye'], 'b.txt'))
+    input.files = dt.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    const req = requests[0]
+    expect(req.headers.get('Content-Type')).toMatch(/^multipart\/form-data/)
+    const files = (await req.formData()).getAll('doc') as File[]
+    expect(files.map((f) => f.name)).toEqual(['a.txt', 'b.txt'])
+    expect(await files[0].text()).toBe('hello')
+  })
+
+  it('a file field in a urlencoded form sends its file name, like a native submit', async () => {
+    document.body.innerHTML = `
+      <form action="/f" method="post" data-fetch data-swap="none">
+        <input type="file" name="doc"><input name="title" value="Report">
+      </form>`
+    await tick()
+    const dt = new DataTransfer()
+    dt.items.add(new File(['hello'], 'a.txt'))
+    document.querySelector<HTMLInputElement>('input[type=file]')!.files = dt.files
+    submit(document.querySelector('form')!)
+    await settle()
+    expect(requests[0].headers.get('Content-Type')).toMatch(/^application\/x-www-form-urlencoded/)
+    expect(await requests[0].text()).toBe('doc=a.txt&title=Report')
   })
 })
 

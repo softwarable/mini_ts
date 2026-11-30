@@ -1501,9 +1501,11 @@ function collect(el: Element, method: string, submitter?: Element | null): FormD
 /**
  * Whether the effective enctype (submit button's formenctype, else the form's enctype) is
  * multipart. Read from attributes, since a field named "enctype" shadows form.enctype.
+ * Outside any form there is no enctype: send multipart when there are files to upload.
  */
-function isMultipart(el: Element, submitter?: Element | null): boolean {
+function isMultipart(el: Element, submitter: Element | null | undefined, fd: FormData): boolean {
   const form = el instanceof HTMLFormElement ? el : el.closest('form')
+  if (!form) return [...fd.values()].some((v) => typeof v !== 'string')
   const value = submitter?.getAttribute('formenctype') ?? form?.getAttribute('enctype') ?? ''
   return value.trim().toLowerCase() === 'multipart/form-data'
 }
@@ -1513,9 +1515,10 @@ function nativeTarget(el: Element, submitter?: Element | null): string {
   return (submitter?.getAttribute('formtarget') ?? el.getAttribute('target') ?? '').trim().toLowerCase()
 }
 
+/** Urlencoded form data. A file becomes its name, as in a native urlencoded submit. */
 function toParams(fd: FormData): URLSearchParams {
   const p = new URLSearchParams()
-  for (const [k, v] of fd) if (typeof v === 'string') p.append(k, v)
+  for (const [k, v] of fd) p.append(k, typeof v === 'string' ? v : v.name)
   return p
 }
 
@@ -1665,7 +1668,7 @@ async function send(
     for (const [k, v] of toParams(fd)) u.searchParams.append(k, v)
     url = u.href
   } else {
-    body = isMultipart(el, submitter) ? fd : toParams(fd)
+    body = isMultipart(el, submitter, fd) ? fd : toParams(fd)
   }
 
   const headers: Record<string, string> = { ...requestHeaders(method, url), 'X-Mini-Request': 'true', Accept: 'text/html' }
@@ -1785,7 +1788,9 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Api
       body instanceof FormData ||
       body instanceof URLSearchParams ||
       body instanceof Blob ||
-      body instanceof ArrayBuffer
+      body instanceof ArrayBuffer ||
+      ArrayBuffer.isView(body) ||
+      body instanceof ReadableStream
     ) {
       payload = body as BodyInit
     } else {
