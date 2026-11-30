@@ -1196,7 +1196,7 @@ const mounted = new WeakMap<Element, Map<string, void | Cleanup | BehaviorInstan
 export function behavior(name: string, setup: BehaviorSetup): void {
   behaviors.set(name, setup)
   if (!started) return
-  const sel = `[data-behavior~="${name}"]`
+  const sel = `[data-behavior~="${CSS.escape(name)}"]`
   const scope = rootElement()
   if (scope.matches(sel)) mountBehaviors(scope)
   for (const el of scope.querySelectorAll(sel)) mountBehaviors(el)
@@ -1299,7 +1299,7 @@ function runActions(e: Event, el: Element, attr: string) {
       if (hash >= 0) {
         const name = spec.target.slice(0, hash)
         const method = spec.target.slice(hash + 1)
-        const host = el.closest(`[data-behavior~="${name}"]`)
+        const host = el.closest(`[data-behavior~="${CSS.escape(name)}"]`)
         const inst = host && getBehavior(host, name)
         if (inst && typeof inst[method] === 'function') inst[method](e, el)
         else console.warn(`mini: no behavior method "${spec.target}" for`, el)
@@ -1433,7 +1433,7 @@ function readCookie(name: string): string | undefined {
 function csrfToken(c: CsrfConfig): string | undefined {
   const fromCookie = c.cookie ? readCookie(c.cookie) : undefined
   if (fromCookie) return fromCookie
-  if (c.meta) return document.querySelector<HTMLMetaElement>(`meta[name="${c.meta}"]`)?.content || undefined
+  if (c.meta) return document.querySelector<HTMLMetaElement>(`meta[name="${CSS.escape(c.meta)}"]`)?.content || undefined
 }
 
 /** config.headers plus the CSRF header for same-origin, state-changing requests. */
