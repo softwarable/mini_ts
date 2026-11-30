@@ -1561,20 +1561,53 @@ function emit(el: Element, type: string, detail: object, cancelable = false): bo
 /**
  * Insert HTML relative to a target, then activate any behaviors / fetch
  * triggers inside it. `select` picks elements out of the HTML first.
- * Returns whether the page changed (false only for mode "none").
+ * Top-level elements with data-swap-oob replace the page element with the same id instead.
+ * Returns whether the page changed (false for mode "none" without out-of-band parts).
  */
 export function swap(target: Element | string, markup: string, mode: SwapMode = 'innerHTML', select?: string): boolean {
   const el = typeof target === 'string' ? document.querySelector(target) : target
   if (!el) throw new Error(`mini: swap target not found: ${target}`)
-  if (mode === 'none') return false
+  return insert(el, markup, mode, select)
+}
+
+/** swap() without the lookup: `el` null skips the main part (its target left the page) but not out-of-band parts. */
+function insert(el: Element | null, markup: string, mode: SwapMode, select?: string): boolean {
   const t = document.createElement('template')
   t.innerHTML = markup
   let frag = t.content
-  if (select) {
-    const picked = document.createDocumentFragment()
-    picked.append(...frag.querySelectorAll(select))
-    frag = picked
+  const oob = [...frag.children].filter((c) => c.hasAttribute('data-swap-oob'))
+  for (const o of oob) o.remove()
+  const main = !!el && mode !== 'none'
+  if (main) {
+    if (select) {
+      const picked = document.createDocumentFragment()
+      picked.append(...frag.querySelectorAll(select))
+      frag = picked
+    }
+    place(el, frag, mode)
   }
+  // After the main part, so an out-of-band part also updates what the main swap inserted.
+  let changed = false
+  for (const o of oob) {
+    const dest = o.id && document.getElementById(o.id)
+    if (!dest) {
+      console.error(`mini: data-swap-oob needs an id that is on the page, got "${o.id}"`)
+      continue
+    }
+    let m = o.getAttribute('data-swap-oob') || 'outerHTML'
+    if (m === 'true') m = 'outerHTML'
+    o.removeAttribute('data-swap-oob')
+    const part = document.createDocumentFragment()
+    // outerHTML puts the element itself in; other modes use it as an envelope for its children.
+    if (m === 'outerHTML') part.append(o)
+    else part.append(...o.childNodes)
+    place(dest, part, m as SwapMode)
+    changed = true
+  }
+  return main || changed
+}
+
+function place(el: Element, frag: DocumentFragment, mode: SwapMode) {
   const nodes = [...frag.childNodes]
   switch (mode) {
     case 'innerHTML':
@@ -1602,7 +1635,6 @@ export function swap(target: Element | string, markup: string, mode: SwapMode = 
       throw new Error(`mini: unknown swap mode "${mode}"`)
   }
   if (started) for (const n of nodes) if (n instanceof Element && n.isConnected && root.contains(n)) mount(n)
-  return true
 }
 
 /**
@@ -1810,11 +1842,15 @@ async function send(
     }
     const text = await res.text()
     if (controller.signal.aborted) return
-    // `swapped` = the reply changed the page. Not when the target left the page while a write
-    // was running (nowhere to swap), and not for data-swap="none".
+    // `swapped` = the reply changed the page. The main part isn't swapped when the target left the
+    // page while a write was running (nowhere to put it) or for data-swap="none"; out-of-band parts still are.
     const put = () =>
-      target.isConnected &&
-      swap(target, text, (el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode, el.getAttribute('data-select') ?? undefined)
+      insert(
+        target.isConnected ? target : null,
+        text,
+        (el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode,
+        el.getAttribute('data-select') ?? undefined,
+      )
     if (!res.ok) {
       const swapped = swapsError(el, res.status) && put()
       emit(el, 'mini:error', { response: res, text, target, swapped })

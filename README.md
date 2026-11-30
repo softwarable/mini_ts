@@ -219,6 +219,7 @@ The server returns **HTML fragments**. mini sends the request when something hap
 | `data-vals` | Extra values as JSON: `data-vals='{"page":2}'` |
 | `data-confirm` | Ask `confirm()` first |
 | `data-swap-error` | Error statuses whose HTML is still swapped in: `"422"`, `"422 409"`, `"4xx"` ([below](#error-responses-and-validation-forms)) |
+| `data-swap-oob` | In a **reply**: put this element into the page element with the same `id`, not into the target ([below](#out-of-band-swaps-data-swap-oob)) |
 
 ### How a request works
 
@@ -248,7 +249,8 @@ Every request goes through the same steps. If you understand these, you understa
    | 2xx | Swap the HTML into the target, fire `mini:after` |
    | error listed in `data-swap-error` | Swap the HTML, fire `mini:error` with `swapped: true` |
    | any other error / network failure | Change nothing, fire `mini:error` |
-8. **Activate new content.** Behaviors, actions and fetch attributes inside the swapped HTML work straight away. `<script>` tags in replies don't run.
+8. **Out-of-band parts.** Top-level elements in the reply marked `data-swap-oob` are taken out first and, after the main swap, put into the page elements with their ids ([out-of-band swaps](#out-of-band-swaps-data-swap-oob)).
+9. **Activate new content.** Behaviors, actions and fetch attributes inside the swapped HTML work straight away. `<script>` tags in replies don't run.
 
 ### Events
 
@@ -261,10 +263,10 @@ All events bubble from the element that made the request. If that element has le
 | `mini:error` | HTTP error, network error, or refused request | `{ source, response, text, target, swapped }` or `{ source, error }` | No |
 | `mini:redirect` | fetch followed an HTTP redirect | `{ source, url, response }` | Yes: swap the reply instead of navigating |
 
-`swapped` tells you whether the reply changed the page. It's `true` when mini inserted the reply, replaced the target or, with `data-swap="delete"`, removed the target. It's `false` when nothing changed:
-- the swap mode is `data-swap="none"`
-- the target left the page while the request was running
-- an error status isn't listed in `data-swap-error`
+`swapped` tells you whether the reply changed the page. It's `true` when mini inserted the reply, replaced the target or, with `data-swap="delete"`, removed the target, and also when only [out-of-band parts](#out-of-band-swaps-data-swap-oob) were swapped. It's `false` when nothing changed:
+- the swap mode is `data-swap="none"` and the reply has no out-of-band parts
+- the target left the page while the request was running, and the reply has no out-of-band parts
+- an error status isn't listed in `data-swap-error` (then nothing from the reply is used)
 
 So for a `422` reply, `swapped: true` means the user is looking at the validation messages.
 
@@ -321,6 +323,32 @@ The user sees progress, can't save twice, and the list updates at the moment the
 - **Paused while the page is hidden** (background tab, minimized window). A poll that came due meanwhile runs as soon as the page is shown again.
 - **The server decides when to stop.** Polling stops when the element leaves the page (or the `start()` scope). With `data-swap="outerHTML"` on the polling element, each reply replaces it: a reply that keeps `every` continues, a reply without it (`<div>Ready</div>`) ends polling. Removing `every` from `data-trigger`, or calling `stop()`, ends it too. Changing the interval starts a fresh one.
 - **GET only.** Polling a write could repeat it every interval, so `every` on a POST/PUT/PATCH/DELETE element is refused with a console error, as is an invalid interval.
+
+### Out-of-band swaps: `data-swap-oob`
+
+One reply can update several places. The main part goes into the target as usual. Top-level elements marked `data-swap-oob` go to the page elements with the same `id`, wherever they are.
+
+```html
+<button data-post="/invoices/42/send" data-target="#status">Send invoice</button>
+<section id="status">Draft</section>
+<aside><ul id="checklist">…</ul></aside>
+```
+
+```html
+<!-- reply -->
+<p>Invoice sent ✓</p>                         <!-- into #status -->
+<ul id="checklist" data-swap-oob>…</ul>       <!-- replaces #checklist -->
+<span id="unpaid" data-swap-oob="innerHTML">3</span>  <!-- new content for #unpaid -->
+```
+
+- **Value:** empty (or `true`) replaces the whole element (`outerHTML`). Any other [swap mode](#attributes) uses the element as an envelope: its **children** go in that way. `<tbody id="rows" data-swap-oob="beforeend"><tr>…</tr></tbody>` appends a row to `#rows`. `data-swap-oob` itself is removed from inserted elements.
+- **Top-level only.** Elements nested inside the main content are left alone, even if they carry the attribute.
+- **Order:** out-of-band parts are swapped after the main part, so they can update something the main swap inserted.
+- **They still apply** with `data-swap="none"` (a button whose reply only updates other panels), with an error status listed in `data-swap-error`, and when a write finishes after its target left the page (a closed dialog). They don't apply for an unlisted error status: then nothing from the reply is used.
+- `data-select` applies to the rest of the reply, after the out-of-band parts are taken out.
+- **A missing id** is a `mini:` console error. The rest of the reply is still applied.
+- Content swapped in this way is activated like any other: behaviors, actions and fetch attributes work straight away.
+- `swap()` from code handles `data-swap-oob` the same way.
 
 ### Native forms and links: `data-fetch`
 
@@ -427,7 +455,7 @@ Cookies are only sent to your own origin (`credentials: 'same-origin'`). `config
 await trigger(el)                          // run an element's request now
 swap('#box', '<p>hi</p>', 'beforeend')     // insert HTML the same way a reply would
 swap('#box', html, 'innerHTML', '#part')   // …only the #part element from it
-// swap() returns false only for mode 'none' (nothing changed)
+// swap() returns false only for mode 'none' with no data-swap-oob parts (nothing changed)
 ```
 
 ## JSON api and `resource`

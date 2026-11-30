@@ -1195,3 +1195,128 @@ describe('polling (data-trigger="every …")', () => {
     }
   })
 })
+
+describe('out-of-band swaps (data-swap-oob)', () => {
+  const detailOf = (type: string) =>
+    new Promise<any>((resolve) => document.addEventListener(type, (e) => resolve((e as CustomEvent).detail), { once: true }))
+  const page = `
+    <button data-post="/send" data-target="#status">Send</button>
+    <section id="status">draft</section>
+    <aside><ul id="checklist"><li>old</li></ul></aside>`
+
+  it('one reply updates the target and every element marked by id', async () => {
+    handler = () =>
+      htmlRes(`<p>sent</p>
+        <ul id="checklist" data-swap-oob class="new"><li>invoice sent</li></ul>`)
+    document.body.innerHTML = page
+    const after = detailOf('mini:after')
+    await trigger(document.querySelector('button')!)
+    expect(document.getElementById('status')!.innerHTML.trim()).toBe('<p>sent</p>')
+    const list = document.getElementById('checklist')!
+    expect(list.className).toBe('new')
+    expect(list.textContent).toBe('invoice sent')
+    expect(list.hasAttribute('data-swap-oob')).toBe(false)
+    expect(document.querySelectorAll('#checklist').length).toBe(1)
+    expect((await after).swapped).toBe(true)
+  })
+
+  it('a swap mode as value inserts the element’s children that way', () => {
+    document.body.innerHTML = `<div id="main"></div><ul id="rows"><li>1</li></ul><span id="count">1</span>`
+    swap(
+      '#main',
+      `<p>main</p>
+       <ul id="rows" data-swap-oob="beforeend"><li>2</li></ul>
+       <span id="count" data-swap-oob="innerHTML">2</span>`,
+    )
+    expect(document.getElementById('rows')!.innerHTML).toBe('<li>1</li><li>2</li>')
+    expect(document.getElementById('count')!.outerHTML).toBe('<span id="count">2</span>')
+    expect(document.getElementById('main')!.innerHTML.trim()).toBe('<p>main</p>')
+  })
+
+  it('works with data-swap="none": only the out-of-band parts change', async () => {
+    handler = () => htmlRes(`<p>ignored</p><ul id="checklist" data-swap-oob><li>done</li></ul>`)
+    document.body.innerHTML = page.replace('data-target="#status"', 'data-target="#status" data-swap="none"')
+    const after = detailOf('mini:after')
+    await trigger(document.querySelector('button')!)
+    expect(document.getElementById('status')!.textContent).toBe('draft')
+    expect(document.getElementById('checklist')!.textContent).toBe('done')
+    expect((await after).swapped).toBe(true)
+  })
+
+  it('data-select applies to the rest of the reply', async () => {
+    handler = () => htmlRes(`<ul id="checklist" data-swap-oob><li>done</li></ul><div><p class="pick">picked</p><p>not</p></div>`)
+    document.body.innerHTML = page.replace('data-target="#status"', 'data-target="#status" data-select=".pick, ul"')
+    await trigger(document.querySelector('button')!)
+    expect(document.getElementById('status')!.innerHTML).toBe('<p class="pick">picked</p>')
+    expect(document.getElementById('checklist')!.textContent).toBe('done')
+  })
+
+  it('only top-level elements are out-of-band', () => {
+    document.body.innerHTML = `<div id="main"></div><p id="x">x</p>`
+    swap('#main', `<div><p id="x" data-swap-oob>nested</p></div>`)
+    expect(document.getElementById('main')!.textContent).toBe('nested')
+    expect(document.querySelectorAll('#x').length).toBe(2) // left in place, inside the main content
+  })
+
+  it('a missing id is a console error; the rest still applies', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      handler = () =>
+        htmlRes(`<p>sent</p><div id="nope" data-swap-oob>?</div><div data-swap-oob>no id</div>
+          <ul id="checklist" data-swap-oob><li>done</li></ul>`)
+      document.body.innerHTML = page
+      await trigger(document.querySelector('button')!)
+      expect(document.getElementById('status')!.textContent!.trim()).toBe('sent')
+      expect(document.getElementById('checklist')!.textContent).toBe('done')
+      expect(document.body.textContent).not.toContain('no id')
+      expect(error).toHaveBeenCalledTimes(2)
+      expect(String(error.mock.calls[0][0])).toMatch(/^mini: .*nope/)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('applies with a listed error status, not with an unlisted one', async () => {
+    handler = () => htmlRes(`<p>invalid</p><ul id="checklist" data-swap-oob><li>flagged</li></ul>`, { status: 422 })
+    document.body.innerHTML = page.replace('data-target="#status"', 'data-target="#status" data-swap-error="422"')
+    await trigger(document.querySelector('button')!)
+    expect(document.getElementById('checklist')!.textContent).toBe('flagged')
+
+    document.body.innerHTML = page
+    await trigger(document.querySelector('button')!)
+    expect(document.getElementById('checklist')!.textContent).toBe('old')
+  })
+
+  it('applies when a write finishes after its target left the page', async () => {
+    const gates: ((r: Response) => void)[] = []
+    handler = () => new Promise((resolve) => gates.push(resolve))
+    document.body.innerHTML = page
+    const done = trigger(document.querySelector('button')!)
+    await tick()
+    document.getElementById('status')!.remove()
+    const after = detailOf('mini:after')
+    gates[0](htmlRes(`<p>sent</p><ul id="checklist" data-swap-oob><li>done</li></ul>`))
+    await done
+    expect(document.getElementById('checklist')!.textContent).toBe('done')
+    expect((await after).swapped).toBe(true)
+  })
+
+  it('activates behaviors and fetch attributes in out-of-band content', async () => {
+    const setup = vi.fn()
+    behavior('oob-widget', setup)
+    document.body.innerHTML = `<div id="main"></div><div id="w"></div>`
+    swap('#main', `<div id="w" data-swap-oob><span data-behavior="oob-widget"></span><i data-get="/more" data-trigger="load"></i></div>`)
+    await settle()
+    expect(document.getElementById('main')!.innerHTML).toBe('')
+    expect(document.querySelectorAll('#w').length).toBe(1)
+    expect(setup).toHaveBeenCalledOnce()
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual(['/more'])
+  })
+
+  it('runs after the main swap, so it updates what the main swap inserted', () => {
+    document.body.innerHTML = `<div id="wrap"></div>`
+    swap('#wrap', `<p id="inner">from main</p><p id="inner" data-swap-oob>from oob</p>`)
+    expect(document.getElementById('inner')!.textContent).toBe('from oob')
+    expect(document.querySelectorAll('#inner').length).toBe(1)
+  })
+})
