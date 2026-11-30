@@ -179,4 +179,43 @@ describe('start(scope)', () => {
     stop()
     stop = start()
   })
+
+  it('actions outside the scope do not run', () => {
+    stop()
+    const handler = vi.fn()
+    action('outside-scope', handler)
+    document.body.innerHTML = '<div data-action="outside-scope"><section><button>click</button></section></div>'
+    stop = start(document.querySelector('section')!)
+    document.querySelector('button')!.click()
+    expect(handler).not.toHaveBeenCalled()
+    stop()
+    stop = start()
+  })
+})
+
+describe('start() and stop()', () => {
+  it('stop() cleans up removed behaviors before the observer has reported them', () => {
+    stop()
+    const cleanup = vi.fn()
+    behavior('stop-cleanup', () => cleanup)
+    document.body.innerHTML = '<div data-behavior="stop-cleanup"></div>'
+    stop = start()
+    document.querySelector('div')!.remove()
+    stop()
+    expect(cleanup).toHaveBeenCalledOnce()
+    stop = start()
+  })
+
+  it('mounts descendants that a behavior setup creates during the initial mount', async () => {
+    stop()
+    const childSetup = vi.fn()
+    behavior('initial-child', childSetup)
+    behavior('initial-parent', (el) => {
+      el.innerHTML = '<button data-behavior="initial-child">Child</button>'
+    })
+    document.body.innerHTML = '<div data-behavior="initial-parent"></div>'
+    stop = start()
+    await tick()
+    expect(childSetup).toHaveBeenCalledOnce()
+  })
 })

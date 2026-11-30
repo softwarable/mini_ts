@@ -170,6 +170,23 @@ describe('signals', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
+  it('retries a failed computed after its input changes', () => {
+    const s = signal(0)
+    const c = computed(() => {
+      if (!s.value) throw new Error('not ready')
+      return s.value
+    })
+    let value = 0
+    const stop = effect(() => {
+      try {
+        value = c.value
+      } catch {}
+    })
+    s.value = 1
+    expect(value).toBe(1)
+    stop()
+  })
+
   it('detects runaway effect loops', () => {
     const s = signal(0)
     expect(() =>
@@ -197,5 +214,20 @@ describe('effect re-runs', () => {
     expect(log).toEqual(['run 0', 'clean 0', 'run 1'])
     stop()
     expect(log).toEqual(['run 0', 'clean 0', 'run 1', 'clean 1'])
+  })
+
+  it('completes a run before re-running after a synchronous write, so no cleanup is lost', () => {
+    const count = signal(0)
+    const live = new Set<number>()
+    const stop = effect(() => {
+      const value = count.value
+      live.add(value)
+      if (value === 0) count.value = 1
+      return () => {
+        live.delete(value)
+      }
+    })
+    stop()
+    expect([...live]).toEqual([])
   })
 })

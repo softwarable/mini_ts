@@ -470,8 +470,14 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
 
     if (i === strings.length - 1) break
 
+    // A hole right after "</" is a tag name. So is one right after "<" when the rest of the template
+    // reaches ">" before any "<" (skipping quoted values). A "<" in text, as in `a <${n} b`, stays text.
+    const tagName =
+      state === S.Text &&
+      (s.endsWith('</') || (s.endsWith('<') && /^(?:[^<>"']|"[^"]*"|'[^']*')*>/.test(strings.slice(i + 1).join(''))))
+
     // Place a marker for hole i based on where the scanner is.
-    if (state === S.Text) {
+    if (state === S.Text && !tagName) {
       out += `<!--m$${i}-->`
     } else if (state === S.Dq || state === S.Sq || state === S.AfterEq) {
       if (!attrMarked) {
@@ -487,7 +493,13 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
         out += MARK
       }
     } else {
-      const where = state === S.Comment ? 'inside an HTML comment' : state === S.Raw ? `inside <${rawTag}>` : 'in this position'
+      const where = tagName
+        ? 'in a tag name'
+        : state === S.Comment
+          ? 'inside an HTML comment'
+          : state === S.Raw
+            ? `inside <${rawTag}>`
+            : 'in this position'
       throw new Error(
         `mini: bindings are not supported ${where}. Use a text or attribute-value position ` +
           `(for <textarea> use .value=\${…}). Template: ${strings.join('${…}').slice(0, 120)}`,
@@ -1116,6 +1128,19 @@ export class Component extends HTMLElement {
     this.#reflecting = false
   }
 
+  /**
+   * Without constructable stylesheets, styles go in a <style> at the top of the shadow root. Checked after
+   * each render: the first successful render clears the root, even when it follows a failed one.
+   */
+  #fallbackStyle(root: Element | ShadowRoot) {
+    const ctor = this.constructor as unknown as ComponentClass
+    if (canAdopt || !ctor.shadow || !ctor.styles || root.querySelector('style[data-mini]')) return
+    const style = document.createElement('style')
+    style.dataset.mini = ''
+    style.textContent = ctor.styles
+    root.prepend(style)
+  }
+
   connectedCallback() {
     this.#adoptOwnProps()
     for (const [name, v] of this.#early) (this as any)[name] = v
@@ -1127,6 +1152,7 @@ export class Component extends HTMLElement {
       const fx = new Effect(
         () => {
           render(this.render!(), root, { host: this })
+          this.#fallbackStyle(root)
           untrack(() => this.updated?.())
         },
         (run) => {
@@ -1139,16 +1165,11 @@ export class Component extends HTMLElement {
         },
       )
       this.#effect = fx
-      fx.run()
+      // Like later renders, a failing first render is reported rather than thrown, so the rest of
+      // connect (mounted) still runs and a later change can render it.
+      fx.runSafely()
     }
-    // Fallback when constructable stylesheets are unavailable (after render, which clears the root once).
-    const ctor = this.constructor as unknown as ComponentClass
-    if (ctor.shadow && ctor.styles && !canAdopt && !root.querySelector('style[data-mini]')) {
-      const style = document.createElement('style')
-      style.dataset.mini = ''
-      style.textContent = ctor.styles
-      root.prepend(style)
-    }
+    this.#fallbackStyle(root)
     const c = untrack(() => this.mounted?.())
     if (typeof c === 'function') this.#cleanup = c
   }
@@ -1194,7 +1215,7 @@ const mounted = new WeakMap<Element, Map<string, void | Cleanup | BehaviorInstan
 export function behavior(name: string, setup: BehaviorSetup): void {
   behaviors.set(name, setup)
   if (!started) return
-  const sel = `[data-behavior~="${name}"]`
+  const sel = `[data-behavior~="${CSS.escape(name)}"]`
   const scope = rootElement()
   if (scope.matches(sel)) mountBehaviors(scope)
   for (const el of scope.querySelectorAll(sel)) mountBehaviors(el)
@@ -1297,7 +1318,7 @@ function runActions(e: Event, el: Element, attr: string) {
       if (hash >= 0) {
         const name = spec.target.slice(0, hash)
         const method = spec.target.slice(hash + 1)
-        const host = el.closest(`[data-behavior~="${name}"]`)
+        const host = el.closest(`[data-behavior~="${CSS.escape(name)}"]`)
         const inst = host && getBehavior(host, name)
         if (inst && typeof inst[method] === 'function') inst[method](e, el)
         else console.warn(`mini: no behavior method "${spec.target}" for`, el)
@@ -1431,7 +1452,7 @@ function readCookie(name: string): string | undefined {
 function csrfToken(c: CsrfConfig): string | undefined {
   const fromCookie = c.cookie ? readCookie(c.cookie) : undefined
   if (fromCookie) return fromCookie
-  if (c.meta) return document.querySelector<HTMLMetaElement>(`meta[name="${c.meta}"]`)?.content || undefined
+  if (c.meta) return document.querySelector<HTMLMetaElement>(`meta[name="${CSS.escape(c.meta)}"]`)?.content || undefined
 }
 
 /** config.headers plus the CSRF header for same-origin, state-changing requests. */
@@ -1588,6 +1609,19 @@ interface Inflight {
 
 const inflight = new WeakMap<Element, Inflight>()
 const timers = new WeakMap<Element, ReturnType<typeof setTimeout>>()
+const busy = new WeakMap<Element, number>()
+
+/** Count requests loading into a target: aria-busy stays until the last one has finished. */
+function markBusy(target: Element, delta: 1 | -1) {
+  const n = (busy.get(target) ?? 0) + delta
+  if (n > 0) {
+    busy.set(target, n)
+    target.setAttribute('aria-busy', 'true')
+  } else {
+    busy.delete(target)
+    target.removeAttribute('aria-busy')
+  }
+}
 
 /** The element left the page: drop its unsent (delayed) request and abort an in-flight read. */
 function cancelRequest(el: Element) {
@@ -1675,7 +1709,7 @@ async function send(
   if (target.id) headers['X-Mini-Target'] = target.id
 
   el.setAttribute('data-loading', '')
-  target.setAttribute('aria-busy', 'true')
+  markBusy(target, 1)
   try {
     const res = await fetch(url, { method, headers, body, signal: controller.signal, credentials: 'same-origin' })
     const redirect = res.headers.get('X-Mini-Redirect')
@@ -1706,10 +1740,11 @@ async function send(
   } catch (error) {
     if ((error as Error)?.name !== 'AbortError') emit(el, 'mini:error', { error, target })
   } finally {
+    // Every request releases its own hold on the target, including a read a newer one replaced.
+    markBusy(target, -1)
     if (inflight.get(el)?.controller === controller) {
       inflight.delete(el)
       el.removeAttribute('data-loading')
-      target.removeAttribute('aria-busy')
     }
   }
 }
@@ -1779,7 +1814,7 @@ export interface ApiOptions extends Omit<RequestInit, 'body' | 'method'> {
 
 async function request<T>(method: string, url: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
   const { query, headers, ...init } = opts
-  const u = resolveUrl(/^https?:\/\//.test(url) ? url : config.baseUrl + url)
+  const u = resolveUrl(/^(https?:)?\/\//i.test(url) ? url : config.baseUrl + url)
   for (const [k, v] of Object.entries(query ?? {})) if (v != null) u.searchParams.append(k, String(v))
   const full = u.href
   const h = new Headers({ Accept: 'application/json', ...requestHeaders(method, full) })
@@ -1814,7 +1849,9 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Api
     location.href = res.url
     throw new ApiError(res.status, undefined, res, `Redirected to ${res.url}`)
   }
-  const data = res.status === 204 ? undefined : type.includes('json') ? await res.json() : await res.text()
+  const text = res.status === 204 ? '' : await res.text()
+  // An empty body is no data, even when the server labels it JSON.
+  const data = type.includes('json') || res.status === 204 ? (text ? JSON.parse(text) : undefined) : text
   if (!res.ok) throw new ApiError(res.status, data, res)
   return data as T
 }

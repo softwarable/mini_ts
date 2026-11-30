@@ -22,6 +22,38 @@ it('upgrades elements that were in the page before define(), keeping early prope
   expect(el.shadowRoot!.textContent).toBe('changed:5')
 })
 
+it('a failed first render does not skip mounted(), and the component recovers', async () => {
+  const log: string[] = []
+  const ready = signal(false)
+  class Flaky extends Component {
+    render() {
+      if (!ready.value) throw new Error('not ready')
+      return html`ready`
+    }
+    mounted() {
+      log.push('mounted')
+    }
+  }
+  define('x-flaky', Flaky)
+  const errors: unknown[] = []
+  const onError = (e: ErrorEvent) => {
+    errors.push(e.error)
+    e.preventDefault() // keep the expected error out of the test runner's uncaught-error check
+  }
+  window.addEventListener('error', onError)
+  try {
+    const el = document.createElement('x-flaky')
+    document.body.append(el)
+    expect(errors).toHaveLength(1)
+    expect(log).toEqual(['mounted'])
+    ready.value = true
+    await tick()
+    expect(el.shadowRoot!.textContent).toBe('ready')
+  } finally {
+    window.removeEventListener('error', onError)
+  }
+})
+
 it('runs the real custom element lifecycle: connect, disconnect, reconnect', async () => {
   const log: string[] = []
   class Life extends Component {

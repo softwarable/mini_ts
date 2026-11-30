@@ -92,6 +92,11 @@ describe('attribute bindings', () => {
     expect(root.querySelector('div')!.className).toBe('btn uno mid  end')
   })
 
+  it('renders the static parts of an attribute when the first value is undefined', () => {
+    render(html`<div class="button ${undefined}"></div>`, root)
+    expect(root.querySelector('div')!.getAttribute('class')).toBe('button ')
+  })
+
   it('keeps static attributes and attribute order independent of bindings', () => {
     render(html`<input type="text" value=${'v'} placeholder="p" name=${'n'} />`, root)
     const input = root.querySelector('input')!
@@ -173,6 +178,22 @@ describe('attribute bindings', () => {
 describe('errors', () => {
   it('rejects bindings in element position', () => {
     expect(() => render(html`<div ${'x'}></div>`, root)).toThrow(/not supported/)
+  })
+
+  it('rejects bindings in tag names with a clear error', () => {
+    const tag = 'b'
+    expect(() => render(html`<${tag}>x</${tag}>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<p>x</${tag}>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} class="a"></p>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} disabled />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} class = "a" />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} title="a<b">x</p>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} .value=${1} @click=${() => {}} ?hidden=${true}>`, root)).toThrow(
+      /not supported in a tag name/,
+    )
+    expect(() => render(html`<${tag}\n  class=${'a'}\n>x</p>`, root)).toThrow(/not supported in a tag name/)
+    // `a <${n} b` (text) is covered in tests-browser/templates.test.ts: happy-dom misparses it.
   })
 
   it('rejects bindings inside textarea', () => {

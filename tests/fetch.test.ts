@@ -161,6 +161,16 @@ describe('data-get / data-post', () => {
     }
   })
 
+  it('cancels a delayed request when its element is removed', async () => {
+    document.body.innerHTML = '<button data-post="/save" data-trigger="click delay:30ms">Save</button>'
+    await tick()
+    const button = document.querySelector('button')!
+    button.click()
+    button.remove()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(requests.length).toBe(0)
+  })
+
   it('a newer request for the same element wins', async () => {
     const gates: ((r: Response) => void)[] = []
     handler = () => new Promise((resolve) => gates.push(resolve))
@@ -271,6 +281,11 @@ describe('api', () => {
     expect(req.headers.get('X-App')).toBe('mini')
   })
 
+  it('keeps headers passed as a Headers object', async () => {
+    await api.get('/x', { headers: new Headers({ Authorization: 'Bearer test' }) })
+    expect(requests[0].headers.get('Authorization')).toBe('Bearer test')
+  })
+
   it('throws ApiError with parsed body on failure', async () => {
     handler = () => jsonRes({ errors: { name: 'required' } }, { status: 422 })
     const err = (await api.post("/users", {}).catch((e: unknown) => e)) as ApiError
@@ -289,6 +304,27 @@ describe('api', () => {
     handler = async (req) => new Response(await req.text(), { headers: { 'Content-Type': 'text/plain' } })
     const stream = new Blob(['streamed']).stream()
     expect(await api.post('/stream', stream, { duplex: 'half' })).toBe('streamed')
+  })
+
+  it('absolute URLs skip baseUrl, in any case and protocol-relative', async () => {
+    config.baseUrl = '/api'
+    await api.get('HTTPS://other.example/a')
+    await api.get('//cdn.example/b')
+    await api.get('/c')
+    expect(requests.map((r) => r.url)).toEqual([
+      'https://other.example/a',
+      `${location.protocol}//cdn.example/b`,
+      `${location.origin}/api/c`,
+    ])
+  })
+
+  it('an empty JSON body is undefined, not a parse error', async () => {
+    handler = () => new Response('', { headers: { 'Content-Type': 'application/json' } })
+    expect(await api.post('/x', {})).toBeUndefined()
+    handler = () => new Response('', { status: 500, headers: { 'Content-Type': 'application/json' } })
+    const err = (await api.get('/x').catch((e: unknown) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.data).toBeUndefined()
   })
 
   it('handles 204 and text responses', async () => {
@@ -312,6 +348,20 @@ describe('resource', () => {
     await settle()
     expect(r.data.value).toEqual(['b'])
     expect(requests.length).toBe(2)
+    r.dispose()
+  })
+
+  it('refreshes conditional dependencies on reload', async () => {
+    let useB = false
+    const a = signal('a')
+    const b = signal('b')
+    const r = resource(async () => (useB ? b.value : a.value))
+    await tick()
+    useB = true
+    await r.reload()
+    b.value = 'new b'
+    await tick()
+    expect(r.data.value).toBe('new b')
     r.dispose()
   })
 
@@ -832,6 +882,25 @@ describe('reads vs writes (in-flight policy)', () => {
     expect(document.getElementById('out')!.textContent).toBe('old')
   })
 
+  it('aria-busy stays on a shared target until every request into it has finished', async () => {
+    const release = gated()
+    document.body.innerHTML = `
+      <button id="a" data-get="/a" data-target="#out"></button>
+      <button id="b" data-get="/b" data-target="#out"></button><div id="out"></div>`
+    await tick()
+    document.getElementById('a')!.click()
+    document.getElementById('b')!.click()
+    await tick()
+    const out = document.getElementById('out')!
+    expect(out.getAttribute('aria-busy')).toBe('true')
+    release(0, htmlRes('a'))
+    await settle()
+    expect(out.getAttribute('aria-busy')).toBe('true') // b is still loading
+    release(1, htmlRes('b'))
+    await settle()
+    expect(out.hasAttribute('aria-busy')).toBe(false)
+  })
+
   it('every event detail carries the source element', async () => {
     handler = () => htmlRes('ok')
     document.body.innerHTML = `<div id="t" data-get="/x"></div>`
@@ -919,6 +988,17 @@ describe('URL handling', () => {
     submit(document.querySelector('form')!)
     await settle()
     expect(new URL(requests[0].url).search).toBe('?q=new')
+  })
+
+  it('declarative GET fields go before the URL fragment', async () => {
+    document.body.innerHTML = '<form data-get="/search#results"><input name="q" value="new"></form>'
+    await trigger(document.querySelector('form')!)
+    expect(new URL(requests[0].url).searchParams.get('q')).toBe('new')
+  })
+
+  it('api query options go before the URL fragment', async () => {
+    await api.get('/search#results', { query: { q: 'new' } })
+    expect(new URL(requests[0].url).searchParams.get('q')).toBe('new')
   })
 
   it('explicit data-get keeps its own query and adds the fields', async () => {

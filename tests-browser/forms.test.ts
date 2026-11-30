@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { start } from '../mini'
 import { echo, events, waitFor } from './helpers'
@@ -87,6 +87,30 @@ it('a file field in a urlencoded form sends its file name, like a native submit'
   await waitFor(() => echo())
   expect(echo().contentType).toContain('application/x-www-form-urlencoded')
   expect(echo().body).toBe('doc=name+only.txt&title=Report')
+})
+
+it('data-fetch GET forms replace the action query like native forms', async () => {
+  // Establish the native behavior with a real form submission in an isolated iframe.
+  const iframe = document.createElement('iframe')
+  document.body.append(iframe)
+  iframe.contentDocument!.body.innerHTML = `<form action="${location.origin}/test-api/echo?q=old&stale=1"><input name="q" value="new"></form>`
+  iframe.contentDocument!.querySelector('form')!.requestSubmit()
+  await waitFor(() => expect(echo(iframe.contentDocument!).query).toEqual({ q: 'new' }))
+  iframe.remove()
+
+  document.body.innerHTML = '<form action="/search?q=old&stale=1" data-fetch><input name="q" value="new"></form>'
+  const sent: Request[] = []
+  const spy = vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+    sent.push(new Request(input, init))
+    return new Response('ok')
+  })
+  try {
+    document.querySelector('form')!.requestSubmit()
+    await Promise.resolve()
+    expect(new URL(sent[0].url).search).toBe('?q=new')
+  } finally {
+    spy.mockRestore()
+  }
 })
 
 it('a real double-click on Save reaches the server once', async () => {

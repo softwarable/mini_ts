@@ -61,7 +61,7 @@ The first `render` into a container replaces its content. Later calls update onl
 
 Signals can be used directly in text and attribute bindings: `${count}` is the same as `${count.value}`. Property (`.x`) and event (`@x`) bindings pass the signal object itself.
 
-Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`.
+Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`. A `<` in text right before a value (`a <${n} b`) is still text, unless a `>` follows before the next `<`: then it reads as a tag name.
 
 ### Loops and conditions
 
@@ -133,7 +133,7 @@ define('todo-item', TodoItem)
 ```
 
 - **Props:** attribute names are the kebab-case of the prop name (`maxItems` → `max-items`). Removing an attribute resets the prop to its default. Declare types with `declare x: T` (no runtime field). Class-field defaults (`label = 'x'`) also work.
-- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect.
+- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect. A render that throws is reported (`reportError`, so it shows in the console) instead of thrown. This applies to the first render too, so `mounted()` still runs, possibly with nothing rendered, and the next change to what `render()` read tries again.
 - **Shadow vs light DOM:** shadow DOM is the default. Set `static shadow = false` to render into the element itself so it uses page CSS. `static styles` apply only with shadow DOM.
 - **Waiting for a render in tests:** `await tick()`.
 
@@ -236,7 +236,7 @@ Every request goes through the same steps. If you understand these, you understa
    - **Every other method, DELETE included, sends them in the request body.** That way form data (hidden tokens, record fields, what the user typed) never ends up in URLs, server access logs, browser history or monitoring tools. Make sure your server reads DELETE parameters from the body; some server stacks only parse form bodies for POST.
    - The body is urlencoded, or multipart when the effective enctype is `multipart/form-data` (the clicked button's `formenctype`, else the form's `enctype`, case-insensitive). In a urlencoded body a file field sends only its file name, as a native submit does. A file input outside any form has no enctype, so it is sent as multipart when it has files.
 5. **Add headers.** `X-Mini-Request: true`, `X-Mini-Target: <target id>`, `config.headers`, and a [CSRF token](#csrf-protection) for same-origin non-GET requests. Your server can use `X-Mini-Request` to return a fragment instead of a full page.
-6. **Send.** While it's pending, the element has `data-loading` and the target has `aria-busy="true"`, so you can style loading states with CSS. What happens to a request that's still pending depends on whether it only reads or also writes ([reads and writes](#reads-writes-and-double-submits)).
+6. **Send.** While it's pending, the element has `data-loading` and the target has `aria-busy="true"`, so you can style loading states with CSS. When several elements load into the same target, `aria-busy` stays until the last of their requests has finished. What happens to a request that's still pending depends on whether it only reads or also writes ([reads and writes](#reads-writes-and-double-submits)).
 7. **Read the reply.** The first matching rule wins:
    | Reply | What mini does |
    |---|---|
@@ -425,10 +425,11 @@ try { await api.post('/users', {}) }
 catch (e) { if (e instanceof ApiError && e.status === 422) console.log(e.data) }
 ```
 
+- **`baseUrl`:** it is put in front of every URL except absolute ones (`https://…`, `http://…` in any case, or protocol-relative `//host/…`).
 - **CSRF:** non-GET calls to your own origin get the CSRF header, following the same rules as above.
 - **Redirects:** if a call was redirected to an **HTML** page (typically the login page after a session expired), the api navigates the window there and throws an `ApiError`. A redirect that ends in JSON is returned normally.
 
-JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204 returns `undefined`.
+JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204, or an empty body labelled JSON, returns `undefined`.
 
 `resource()` turns an async call into signals. It's the easy way to fetch data and loop over it:
 

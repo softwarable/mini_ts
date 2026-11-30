@@ -295,6 +295,88 @@ describe('Component', () => {
     expect(text(el.shadowRoot)).toBe('2')
   })
 
+  it('a failed first render is reported; mounted() still runs and a later change renders', async () => {
+    const report = vi.fn()
+    vi.stubGlobal('reportError', report)
+    try {
+      const ready = signal(false)
+      const log: string[] = []
+      class Flaky extends Component {
+        render() {
+          if (!ready.value) throw new Error('not ready')
+          return html`ready`
+        }
+        mounted() {
+          log.push('mounted')
+        }
+      }
+      const t = tag('x-flaky')
+      define(t, Flaky)
+      const el = document.createElement(t)
+      document.body.append(el)
+      expect(report).toHaveBeenCalledOnce()
+      expect(log).toEqual(['mounted'])
+      ready.value = true
+      await tick()
+      expect(text(el.shadowRoot)).toBe('ready')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the fallback <style> when a failed first render recovers', async () => {
+    // Load a fresh copy of the library with constructable stylesheets hidden, so it uses the <style> fallback.
+    let owner = CSSStyleSheet.prototype
+    while (!Object.hasOwn(owner, 'replaceSync')) owner = Object.getPrototypeOf(owner)
+    const replaceSync = Object.getOwnPropertyDescriptor(owner, 'replaceSync')!
+    delete (owner as any).replaceSync
+    vi.resetModules()
+    const m = await import('../mini').finally(() => Object.defineProperty(owner, 'replaceSync', replaceSync))
+    vi.stubGlobal('reportError', () => {})
+    try {
+      const ready = m.signal(false)
+      class FlakyStyled extends m.Component {
+        static styles = m.css`p { color: red; }`
+        render() {
+          if (!ready.value) throw new Error('not ready')
+          return m.html`<p>ready</p>`
+        }
+      }
+      const t = tag('x-flaky-styled')
+      m.define(t, FlakyStyled)
+      const el = document.createElement(t)
+      document.body.append(el)
+      const root = el.shadowRoot!
+      expect(root.adoptedStyleSheets).toHaveLength(0)
+      expect(root.querySelector('style[data-mini]')).not.toBeNull()
+      ready.value = true
+      await m.tick()
+      expect(root.querySelector('style[data-mini]')?.textContent).toContain('color: red')
+      expect(text(root)).toContain('ready')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not lose updates when reconnected with an old render pending', async () => {
+    class Counter extends Component {
+      count = signal(0)
+      render() {
+        return html`${this.count.value}`
+      }
+    }
+    const t = tag('x-reconnect')
+    define(t, Counter)
+    const el = document.createElement(t) as Counter
+    document.body.append(el)
+    el.count.value = 1
+    el.remove()
+    document.body.append(el)
+    el.count.value = 2
+    await tick()
+    expect(text(el.shadowRoot)).toBe('2')
+  })
+
   it('emit() dispatches bubbling composed events', () => {
     class Emitter extends Component {
       fire() {
