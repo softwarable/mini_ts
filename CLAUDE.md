@@ -50,6 +50,5 @@ Nothing below is built yet. Add an item only when a real project needs it.
 
 - `data-push-url` / history support for fetch swaps
 - Key filters (`keyup[Enter]`)
-- Out-of-band swaps (several targets from one response)
 - A `ref()` directive for element references in templates
 - Scoped styles for light-DOM components

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { behavior, config, start, trigger } from '../mini'
+import { behavior, config, start, swap, trigger } from '../mini'
 import { echo, events, waitFor } from './helpers'
 
 let stop: () => void
@@ -124,4 +124,17 @@ it('polls a real endpoint until the reply drops "every"', async () => {
   const count = await (await fetch(`/test-api/count?key=poll:${key}`)).text()
   expect(count).toBe('3')
   expect(document.getElementById('status')!.textContent).toBe('ready 3')
+})
+
+it('out-of-band swaps append table rows and update a count from one reply', () => {
+  document.body.innerHTML = `<p id="msg"></p><table><tbody id="rows"><tr><td>1</td></tr></tbody></table><span id="count">1</span>`
+  swap(
+    '#msg',
+    `Added
+     <tbody id="rows" data-swap-oob="beforeend"><tr><td>2</td></tr></tbody>
+     <span id="count" data-swap-oob>2</span>`,
+  )
+  expect(document.getElementById('msg')!.textContent!.trim()).toBe('Added')
+  expect([...document.querySelectorAll('#rows td')].map((td) => td.textContent)).toEqual(['1', '2'])
+  expect(document.getElementById('count')!.textContent).toBe('2')
 })
