@@ -1349,3 +1349,200 @@ describe('out-of-band swaps (data-swap-oob)', () => {
     expect(document.querySelectorAll('#inner').length).toBe(1)
   })
 })
+
+describe('history (data-push-url / data-replace-url)', () => {
+  const nav = `
+    <a id="to2" href="/p/2" data-fetch data-target="#main" data-push-url>2</a>
+    <a id="to3" href="/p/3" data-fetch data-target="#main" data-push-url>3</a>
+    <main id="main"><h1>/start</h1></main>`
+  const pages: Handler = (req) => {
+    const p = new URL(req.url).pathname
+    return htmlRes(`<title>T ${p}</title><h1>${p}</h1>`)
+  }
+  const popstate = () => new Promise<void>((r) => addEventListener('popstate', () => r(), { once: true }))
+  const go = async (move: () => void) => {
+    const p = popstate()
+    move()
+    await p
+    await settle()
+  }
+  const back = () => go(() => history.back())
+  const forward = () => go(() => history.forward())
+  const main = () => document.getElementById('main')!
+  const click = async (id: string) => {
+    document.getElementById(id)!.click()
+    await settle()
+  }
+
+  beforeEach(() => {
+    history.replaceState(null, '', '/start')
+    document.title = 'Start'
+    handler = pages
+  })
+  afterEach(() => history.replaceState(null, '', '/'))
+
+  it('data-push-url adds an entry after the swap, sets the title and focuses the target', async () => {
+    document.body.innerHTML = nav
+    await tick()
+    await click('to2')
+    expect(location.pathname).toBe('/p/2')
+    expect(history.state.mini).toMatchObject({ target: 'main', swap: 'innerHTML' })
+    expect(main().innerHTML).toBe('<h1>/p/2</h1>')
+    expect(document.title).toBe('T /p/2')
+    expect(document.activeElement).toBe(main())
+    expect(main().getAttribute('tabindex')).toBe('-1')
+  })
+
+  it('Back and Forward fetch the page into the same target, with X-Mini-History', async () => {
+    document.body.innerHTML = nav
+    await tick()
+    await click('to2')
+    await back()
+    expect(location.pathname).toBe('/start')
+    expect(main().innerHTML).toBe('<h1>/start</h1>')
+    expect(document.title).toBe('T /start')
+    const req = requests.at(-1)!
+    expect(new URL(req.url).pathname).toBe('/start')
+    expect(req.headers.get('X-Mini-History')).toBe('true')
+    expect(req.headers.get('X-Mini-Target')).toBe('main')
+    await forward()
+    expect(location.pathname).toBe('/p/2')
+    expect(main().innerHTML).toBe('<h1>/p/2</h1>')
+    expect(requests.length).toBe(3)
+  })
+
+  it('data-replace-url replaces the entry with the GET URL and leaves focus alone', async () => {
+    document.body.innerHTML = `<input name="q" data-get="/search" data-target="#main" data-replace-url><main id="main"></main>`
+    await tick()
+    const input = document.querySelector('input')!
+    input.focus()
+    input.value = 'ada'
+    const len = history.length
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(location.pathname + location.search).toBe('/search?q=ada')
+    expect(history.length).toBe(len)
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('a value or an X-Mini-Push-Url reply header picks the URL; a bare data-push-url on a write is refused', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      document.body.innerHTML = `
+        <a id="a" href="/p/2" data-fetch data-target="#main" data-push-url="/pretty">x</a>
+        <form id="f" data-post="/invoices" data-target="#main"></form>
+        <form id="g" data-post="/save" data-target="#main" data-push-url></form>
+        <main id="main"></main>`
+      await tick()
+      await click('a')
+      expect(location.pathname).toBe('/pretty')
+      handler = () => htmlRes('<h1>created</h1>', { headers: { 'X-Mini-Push-Url': '/invoices/7' } })
+      await trigger(document.getElementById('f')!)
+      expect(location.pathname).toBe('/invoices/7')
+      handler = pages
+      await trigger(document.getElementById('g')!)
+      expect(location.pathname).toBe('/invoices/7')
+      expect(error).toHaveBeenCalledOnce()
+      expect(String(error.mock.calls[0][0])).toMatch(/^mini: .*POST/)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('leaves the URL alone on errors, data-swap="none" and other origins', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      handler = (req) => (new URL(req.url).pathname === '/bad' ? htmlRes('<h1>nope</h1>', { status: 404 }) : pages(req))
+      document.body.innerHTML = `
+        <a id="e" href="/bad" data-fetch data-target="#main" data-push-url data-swap-error="4xx">e</a>
+        <a id="n" href="/p/3" data-fetch data-target="#main" data-push-url data-swap="none">n</a>
+        <a id="x" href="https://other.example/p" data-fetch data-target="#main" data-push-url>x</a>
+        <main id="main"></main>`
+      await tick()
+      for (const id of ['e', 'n', 'x']) await click(id)
+      expect(location.pathname).toBe('/start')
+      expect(main().innerHTML).toBe('<h1>/p</h1>') // the other-origin reply is still swapped in
+      expect(error).toHaveBeenCalledOnce()
+      expect(String(error.mock.calls[0][0])).toMatch(/^mini: .*other\.example/)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('polls never change the URL', async () => {
+    vi.useFakeTimers()
+    try {
+      document.body.innerHTML = `<div id="s" data-get="/status" data-trigger="click, every 1s" data-push-url></div>`
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(requests.length).toBe(1)
+      expect(location.pathname).toBe('/start')
+      document.getElementById('s')!.click() // the same element, clicked, does
+      await vi.advanceTimersByTimeAsync(0)
+      expect(location.pathname).toBe('/status')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reloads when Back cannot be restored in place: target gone, or an error reply', async () => {
+    const reload = vi.spyOn(location, 'reload').mockImplementation(() => {})
+    try {
+      document.body.innerHTML = nav
+      await tick()
+      await click('to2')
+      main().remove()
+      await back()
+      expect(reload).toHaveBeenCalledTimes(1)
+
+      document.body.innerHTML = nav
+      await tick()
+      await click('to3')
+      handler = () => htmlRes('gone', { status: 404 })
+      await back()
+      expect(reload).toHaveBeenCalledTimes(2)
+    } finally {
+      reload.mockRestore()
+    }
+  })
+
+  it('a hash-only change does not refetch', async () => {
+    document.body.innerHTML = nav
+    await tick()
+    await click('to2')
+    const n = requests.length
+    history.pushState(null, '', '/p/2#notes')
+    await back()
+    expect(location.href).toMatch(/\/p\/2$/)
+    expect(requests.length).toBe(n)
+  })
+
+  it('a newer Back wins over a restore still loading', async () => {
+    document.body.innerHTML = nav
+    await tick()
+    await click('to2')
+    await click('to3')
+    const gates: ((r: Response) => void)[] = []
+    handler = () => new Promise((resolve) => gates.push(resolve))
+    await back() // to /p/2: pending
+    await back() // to /start
+    gates[1](htmlRes('<h1>/start</h1>'))
+    await settle()
+    gates[0](htmlRes('<h1>/p/2 (stale)</h1>'))
+    await settle()
+    expect(location.pathname).toBe('/start')
+    expect(main().innerHTML).toBe('<h1>/start</h1>')
+  })
+
+  it('stop() stops handling Back and gives scroll restoration back to the browser', async () => {
+    document.body.innerHTML = nav
+    await tick()
+    await click('to2')
+    expect(history.scrollRestoration).toBe('manual')
+    stop()
+    expect(history.scrollRestoration).toBe('auto')
+    const n = requests.length
+    await back()
+    expect(requests.length).toBe(n)
+    stop = start()
+  })
+})

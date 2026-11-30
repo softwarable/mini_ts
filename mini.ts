@@ -1341,6 +1341,7 @@ function runActions(e: Event, el: Element, attr: string) {
 //   <form data-post="/users" data-target="#list" data-swap="beforeend">…</form>
 //   <input name="q" data-get="/search" data-trigger="input delay:300ms" data-target="#results">
 //   <div data-get="/status" data-trigger="load, every 5s"></div>
+//   <a href="/invoices/42" data-fetch data-target="#main" data-push-url>Invoice 42</a>
 //   <form action="/items/42" method="post" data-fetch data-target="#item">…</form>
 
 export interface CsrfConfig {
@@ -1570,11 +1571,19 @@ export function swap(target: Element | string, markup: string, mode: SwapMode = 
   return insert(el, markup, mode, select)
 }
 
-/** swap() without the lookup: `el` null skips the main part (its target left the page) but not out-of-band parts. */
-function insert(el: Element | null, markup: string, mode: SwapMode, select?: string): boolean {
+/**
+ * swap() without the lookup: `el` null skips the main part (its target left the page) but not out-of-band
+ * parts. For a history navigation (`nav`), a top-level <title> sets the document title instead.
+ */
+function insert(el: Element | null, markup: string, mode: SwapMode, select?: string, nav = false): boolean {
   const t = document.createElement('template')
   t.innerHTML = markup
   let frag = t.content
+  const title = nav && [...frag.children].find((c) => c.localName === 'title')
+  if (title) {
+    document.title = title.textContent!.trim()
+    title.remove()
+  }
   const oob = [...frag.children].filter((c) => c.hasAttribute('data-swap-oob'))
   for (const o of oob) o.remove()
   const main = !!el && mode !== 'none'
@@ -1736,7 +1745,17 @@ function runPoll(el: Element, p: Poll) {
   // Don't interrupt a request already running for the element (a click, a slow load):
   // wait for it, then a full interval.
   const next = () => nextPoll(el, p)
-  ;(inflight.get(el)?.promise ?? trigger(el)).then(next, next)
+  let req = inflight.get(el)?.promise
+  if (!req) {
+    // send() reads this synchronously: polls never touch history.
+    fromPoll = true
+    try {
+      req = trigger(el)
+    } finally {
+      fromPoll = false
+    }
+  }
+  req.then(next, next)
 }
 
 function onVisible() {
@@ -1815,12 +1834,16 @@ async function send(
   url: string,
   submitter: Element | null | undefined,
   controller: AbortController,
+  restore?: NavState,
 ): Promise<void> {
-  const fd = collect(el, method, submitter)
+  const poll = fromPoll
+  const fd = restore ? new FormData() : collect(el, method, submitter)
   let body: BodyInit | undefined
   // Only GET puts values in the URL. Every other method sends a body, so form data
   // (hidden tokens, record fields…) never ends up in URLs, logs or history.
-  if (method === 'GET') {
+  if (restore) {
+    // Back/Forward: fetch the entry's URL as it is.
+  } else if (method === 'GET') {
     const u = new URL(url)
     // A native GET form submission replaces the action's query with the form's fields.
     if (el instanceof HTMLFormElement && el.hasAttribute('data-fetch')) u.search = ''
@@ -1832,6 +1855,9 @@ async function send(
 
   const headers: Record<string, string> = { ...requestHeaders(method, url), 'X-Mini-Request': 'true', Accept: 'text/html' }
   if (target.id) headers['X-Mini-Target'] = target.id
+  if (restore) headers['X-Mini-History'] = 'true'
+  const mode = (restore?.swap ?? el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode
+  const select = restore ? restore.select : (el.getAttribute('data-select') ?? undefined)
 
   el.setAttribute('data-loading', '')
   markBusy(target, 1)
@@ -1852,19 +1878,20 @@ async function send(
     if (controller.signal.aborted) return
     // `swapped` = the reply changed the page. The main part isn't swapped when the target left the
     // page while a write was running (nowhere to put it) or for data-swap="none"; out-of-band parts still are.
-    const put = () =>
-      insert(
-        target.isConnected ? target : null,
-        text,
-        (el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode,
-        el.getAttribute('data-select') ?? undefined,
-      )
+    const live = target.isConnected
     if (!res.ok) {
-      const swapped = swapsError(el, res.status) && put()
+      // Back/Forward to a page that now fails: let the server render it.
+      if (restore) return location.reload()
+      const swapped = swapsError(el, res.status) && insert(live ? target : null, text, mode, select)
       emit(el, 'mini:error', { response: res, text, target, swapped })
       return
     }
-    const swapped = put()
+    const pushUrl = res.headers.get('X-Mini-Push-Url') ?? el.getAttribute('data-push-url') ?? el.getAttribute('data-replace-url')
+    // History only follows a main swap that happened, and never a poll.
+    const nav = !!restore || (pushUrl !== null && !poll && live && mode !== 'none')
+    const swapped = insert(live ? target : null, text, mode, select, nav)
+    if (restore) arrive(target, restore.key)
+    else if (nav) setUrl(el, target, method, res.redirected ? res.url : url, pushUrl!, mode, select)
     emit(el, 'mini:after', { response: res, target, swapped })
   } catch (error) {
     if ((error as Error)?.name !== 'AbortError') emit(el, 'mini:error', { error, target })
@@ -1918,6 +1945,83 @@ function onFetchEvent(e: Event, el: Element): boolean {
     void trigger(el, submitter)
   }
   return true
+}
+
+// ---- History (data-push-url / data-replace-url) ------------------------------
+//
+// Each entry mini creates remembers the target (by id), swap mode and data-select it was
+// shown with. Back/Forward fetch the entry's URL into that target again; when that can't
+// work (target gone, error reply) the page reloads, so the server renders it.
+
+interface NavState {
+  key: string
+  target: string
+  swap: string
+  select?: string
+}
+
+let fromPoll = false
+let entryKey = '' // key of the entry on screen
+let shown = '' // URL (without #hash) on screen, so a hash-only change doesn't refetch
+let scrollManaged = false
+let restoring: AbortController | undefined
+const scrolls = new Map<string, number>()
+const newKey = () => Math.random().toString(36).slice(2)
+const noHash = (u: string) => u.split('#')[0]
+
+/** After a successful swap: put the URL in the address bar (push, or replace for data-replace-url). */
+function setUrl(el: Element, target: Element, method: string, url: string, value: string, swap: string, select?: string) {
+  if (!value || value === 'true') {
+    // A write's own URL may not answer a GET (Back, reload), so it needs an explicit URL.
+    if (method !== 'GET') return console.error(`mini: data-push-url on a ${method} needs a URL (or an X-Mini-Push-Url reply header)`, el)
+    value = url
+  }
+  const to = resolveUrl(value)
+  if (to.origin !== location.origin) return console.error(`mini: can't show another origin in the address bar: ${to.href}`, el)
+  const push = !el.hasAttribute('data-replace-url')
+  const state: NavState = { key: push || !entryKey ? newKey() : entryKey, target: target.id, swap, select }
+  if (push) {
+    // Tag the entry we're leaving with the same target, so Back can restore it too.
+    entryKey ||= newKey()
+    scrolls.set(entryKey, scrollY)
+    history.replaceState({ ...history.state, mini: { ...state, key: entryKey } }, '')
+    history.scrollRestoration = 'manual'
+    scrollManaged = true
+    history.pushState({ mini: state }, '', to.href)
+  } else {
+    history.replaceState({ ...history.state, mini: state }, '', to.href)
+  }
+  entryKey = state.key
+  shown = noHash(to.href)
+  if (push) arrive(target)
+}
+
+/** After a history navigation: restore the entry's scroll (or bring the new content into view) and focus it. */
+function arrive(target: Element, key?: string) {
+  const t = target.isConnected ? target : target.id ? document.getElementById(target.id) : null
+  const y = key && scrolls.get(key)
+  if (typeof y === 'number') scrollTo(0, y)
+  else if (t && t.getBoundingClientRect().top < 0) t.scrollIntoView()
+  if (!t) return
+  if (!t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1')
+  ;(t as HTMLElement).focus({ preventScroll: true })
+}
+
+function onPopState(e: PopStateEvent) {
+  const s: NavState | undefined = e.state?.mini
+  if (!s) return
+  scrolls.set(entryKey, scrollY)
+  entryKey = s.key
+  const url = location.href
+  if (noHash(url) === shown) return
+  shown = noHash(url)
+  const target = s.target && document.getElementById(s.target)
+  if (!target) return location.reload()
+  restoring?.abort() // a newer Back/Forward wins
+  const running = inflight.get(target)
+  if (running?.method === 'GET') running.controller.abort()
+  const controller = (restoring = new AbortController())
+  inflight.set(target, { method: 'GET', controller, promise: send(target, target, 'GET', url, null, controller, s) })
 }
 
 // ---- JSON api ---------------------------------------------------------------
@@ -2194,6 +2298,7 @@ export function start(scope: Document | Element = document): () => void {
   started = true
   root = scope
   for (const t of DEFAULT_EVENTS) listen(t)
+  addEventListener('popstate', onPopState)
   // Observe first, so elements that behavior setups insert during the initial mount are seen too.
   observer = new MutationObserver((records) => onMutations(records))
   observer.observe(scope, {
@@ -2225,6 +2330,10 @@ function stop() {
   observer?.disconnect()
   for (const t of listening) root.removeEventListener(t, onEvent, NON_BUBBLING.has(t))
   listening.clear()
+  removeEventListener('popstate', onPopState)
+  if (scrollManaged) history.scrollRestoration = 'auto'
+  scrollManaged = false
+  entryKey = shown = ''
   unmount(rootElement())
   started = false
 }

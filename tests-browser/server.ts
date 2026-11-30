@@ -75,6 +75,15 @@ export function testApi(): Plugin {
           const trig = done ? '' : ' data-trigger="every 50ms"'
           return send(res, 200, `<div id="status" data-get="${self}" data-target="this" data-swap="outerHTML"${trig}>${done ? 'ready' : 'pending'} ${n}</div>`)
         }
+        // A page for history tests: a fragment for mini requests, a full page otherwise.
+        const pageMatch = /^\/page\/(\d+)$/.exec(path)
+        if (pageMatch) {
+          const n = pageMatch[1]
+          const body = `<h1>Page ${n}</h1><div style="height:3000px"></div>`
+          res.setHeader('Vary', 'X-Mini-Request')
+          if (req.headers['x-mini-request']) return send(res, 200, `<title>Page ${n}</title>${body}`)
+          return send(res, 200, page(`<main id="main">${body}</main>`))
+        }
         if (path === '/count') return send(res, 200, String(counters.get(url.searchParams.get('key') ?? 'default') ?? 0), 'text/plain')
 
         // Server-side validation: 422 with the re-rendered form.

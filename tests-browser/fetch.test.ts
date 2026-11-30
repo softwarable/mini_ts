@@ -138,3 +138,33 @@ it('out-of-band swaps append table rows and update a count from one reply', () =
   expect([...document.querySelectorAll('#rows td')].map((td) => td.textContent)).toEqual(['1', '2'])
   expect(document.getElementById('count')!.textContent).toBe('2')
 })
+
+it('real Back and Forward restore the content, title, scroll position and focus', async () => {
+  const original = location.href
+  history.replaceState(null, '', '/test-api/page/1')
+  const h1 = () => document.querySelector('#main h1')?.textContent
+  try {
+    document.body.innerHTML = `<main id="main"><h1>Page 1</h1><div style="height:3000px"></div>
+      <a id="next" href="/test-api/page/2" data-fetch data-target="#main" data-push-url>next</a></main>`
+    scrollTo(0, 1500)
+    document.getElementById('next')!.click()
+    await waitFor(() => expect(h1()).toBe('Page 2'))
+    expect(location.pathname).toBe('/test-api/page/2')
+    expect(document.title).toBe('Page 2')
+    expect(document.activeElement?.id).toBe('main')
+    expect(Math.abs(document.getElementById('main')!.getBoundingClientRect().top)).toBeLessThan(1) // brought into view
+
+    history.back()
+    await waitFor(() => expect(h1()).toBe('Page 1'))
+    expect(location.pathname).toBe('/test-api/page/1')
+    expect(document.title).toBe('Page 1')
+    await waitFor(() => expect(scrollY).toBe(1500))
+    expect(document.activeElement?.id).toBe('main')
+
+    history.forward()
+    await waitFor(() => expect(h1()).toBe('Page 2'))
+    expect(location.pathname).toBe('/test-api/page/2')
+  } finally {
+    history.replaceState(null, '', original)
+  }
+})
