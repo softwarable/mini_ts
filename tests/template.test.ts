@@ -180,6 +180,15 @@ describe('errors', () => {
     expect(() => render(html`<div ${'x'}></div>`, root)).toThrow(/not supported/)
   })
 
+  it('rejects bindings in tag names with a clear error', () => {
+    const tag = 'b'
+    expect(() => render(html`<${tag}>x</${tag}>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} />`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<p>x</${tag}>`, root)).toThrow(/not supported in a tag name/)
+    expect(() => render(html`<${tag} class="a"></p>`, root)).toThrow(/not supported in a tag name/)
+    // `a <${n} b` (text) is covered in tests-browser/templates.test.ts: happy-dom misparses it.
+  })
+
   it('rejects bindings inside textarea', () => {
     expect(() => render(html`<textarea>${'x'}</textarea>`, root)).toThrow(/textarea/)
   })

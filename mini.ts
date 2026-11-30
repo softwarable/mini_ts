@@ -470,8 +470,13 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
 
     if (i === strings.length - 1) break
 
+    // A hole right after "</", or after "<" when the rest of a tag follows, is a tag name.
+    // (A "<" in text before a value, as in `a <${n} b`, is still text.)
+    const tagName =
+      state === S.Text && (s.endsWith('</') || (s.endsWith('<') && /^(\s*\/?>|\s+[\w:-]+=)/.test(strings[i + 1])))
+
     // Place a marker for hole i based on where the scanner is.
-    if (state === S.Text) {
+    if (state === S.Text && !tagName) {
       out += `<!--m$${i}-->`
     } else if (state === S.Dq || state === S.Sq || state === S.AfterEq) {
       if (!attrMarked) {
@@ -487,7 +492,13 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
         out += MARK
       }
     } else {
-      const where = state === S.Comment ? 'inside an HTML comment' : state === S.Raw ? `inside <${rawTag}>` : 'in this position'
+      const where = tagName
+        ? 'in a tag name'
+        : state === S.Comment
+          ? 'inside an HTML comment'
+          : state === S.Raw
+            ? `inside <${rawTag}>`
+            : 'in this position'
       throw new Error(
         `mini: bindings are not supported ${where}. Use a text or attribute-value position ` +
           `(for <textarea> use .value=\${…}). Template: ${strings.join('${…}').slice(0, 120)}`,
