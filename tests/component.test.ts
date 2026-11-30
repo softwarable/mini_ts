@@ -295,6 +295,25 @@ describe('Component', () => {
     expect(text(el.shadowRoot)).toBe('2')
   })
 
+  it('does not lose updates when reconnected with an old render pending', async () => {
+    class Counter extends Component {
+      count = signal(0)
+      render() {
+        return html`${this.count.value}`
+      }
+    }
+    const t = tag('x-reconnect')
+    define(t, Counter)
+    const el = document.createElement(t) as Counter
+    document.body.append(el)
+    el.count.value = 1
+    el.remove()
+    document.body.append(el)
+    el.count.value = 2
+    await tick()
+    expect(text(el.shadowRoot)).toBe('2')
+  })
+
   it('emit() dispatches bubbling composed events', () => {
     class Emitter extends Component {
       fire() {

@@ -92,6 +92,11 @@ describe('attribute bindings', () => {
     expect(root.querySelector('div')!.className).toBe('btn uno mid  end')
   })
 
+  it('renders the static parts of an attribute when the first value is undefined', () => {
+    render(html`<div class="button ${undefined}"></div>`, root)
+    expect(root.querySelector('div')!.getAttribute('class')).toBe('button ')
+  })
+
   it('keeps static attributes and attribute order independent of bindings', () => {
     render(html`<input type="text" value=${'v'} placeholder="p" name=${'n'} />`, root)
     const input = root.querySelector('input')!

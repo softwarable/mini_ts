@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { behavior, config, start } from '../mini'
+import { behavior, config, start, trigger } from '../mini'
 import { echo, events, waitFor } from './helpers'
 
 let stop: () => void
@@ -45,6 +45,28 @@ it('sends the CSRF token from a real cookie, URL-decoded', async () => {
   await userEvent.click(document.querySelector('button')!)
   await waitFor(() => echo())
   expect(echo()).toMatchObject({ method: 'POST', xsrf: 'a+b==', csrf: null })
+})
+
+it('refuses a relative POST that resolves cross-origin through the document base URL', async () => {
+  const base = Object.assign(document.createElement('base'), { href: 'https://example.com/' })
+  const token = Object.assign(document.createElement('meta'), { name: 'csrf-token', content: 'secret' })
+  document.head.prepend(base, token)
+  document.body.innerHTML = '<button data-post="/save">Save</button>'
+  // The browser's own URL resolution and Headers, without sending anything.
+  const sent: Request[] = []
+  const spy = vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+    sent.push(new Request(input, init))
+    return new Response('ok')
+  })
+  try {
+    expect(new Request('/save').url).toBe('https://example.com/save')
+    await trigger(document.querySelector('button')!)
+    expect(sent).toEqual([])
+  } finally {
+    spy.mockRestore()
+    base.remove()
+    token.remove()
+  }
 })
 
 it('refuses a cross-origin POST before anything is sent', async () => {
