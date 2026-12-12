@@ -103,6 +103,62 @@ it('shares one constructable stylesheet per class, scoped to the shadow root', (
   expect(getComputedStyle(document.getElementById('page')!).color).not.toBe('rgb(255, 0, 0)')
 })
 
+it('classes listing the same string share one sheet; own strings get their own and win', () => {
+  const base = css`p { color: rgb(255, 0, 0); margin: 0; }`
+  class Base1 extends Component {
+    static styles = [base, css`p { color: rgb(0, 0, 255); }`]
+    render() {
+      return html`<p>one</p>`
+    }
+  }
+  class Base2 extends Component {
+    static styles = [base, css`p { color: rgb(0, 128, 0); }`]
+    render() {
+      return html`<p>two</p>`
+    }
+  }
+  define('x-shared-1', Base1)
+  define('x-shared-2', Base2)
+  document.body.innerHTML = '<x-shared-1></x-shared-1><x-shared-2></x-shared-2>'
+  const [a, b] = [...document.querySelectorAll('x-shared-1, x-shared-2')].map((el) => el.shadowRoot!)
+  expect(a.adoptedStyleSheets).toHaveLength(2)
+  expect(a.adoptedStyleSheets[0]).toBe(b.adoptedStyleSheets[0]) // the same object
+  expect(a.adoptedStyleSheets[1]).not.toBe(b.adoptedStyleSheets[1])
+  expect(getComputedStyle(a.querySelector('p')!).color).toBe('rgb(0, 0, 255)') // own rules come last and win
+  expect(getComputedStyle(b.querySelector('p')!).color).toBe('rgb(0, 128, 0)')
+  expect(getComputedStyle(a.querySelector('p')!).marginTop).toBe('0px') // base still applies
+})
+
+it('without constructable stylesheets, each string gets its own fallback <style>, in order', async () => {
+  const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync')!
+  delete (CSSStyleSheet.prototype as any).replaceSync
+  // A separate copy of the library (different URL), loaded while replaceSync is hidden.
+  const url = '../mini.ts?no-adopt'
+  const m: typeof import('../mini') = await import(/* @vite-ignore */ url).finally(() =>
+    Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync),
+  )
+  // The first string declares a default namespace. That must stay inside its own sheet, as it does
+  // with adopted sheets: joined into one <style>, it would stop the second string's `p` from matching.
+  const base = m.css`@namespace url(http://www.w3.org/2000/svg); circle { fill: red; } p { color: rgb(255, 0, 0); }`
+  const own = m.css`p { color: rgb(0, 0, 255); }`
+  class Fallback extends m.Component {
+    static styles = [base, [own]]
+    render() {
+      return m.html`<p>x</p>`
+    }
+  }
+  m.define('x-fallback-styles', Fallback)
+  document.body.innerHTML = '<x-fallback-styles></x-fallback-styles>'
+  const root = document.querySelector('x-fallback-styles')!.shadowRoot!
+  expect(root.adoptedStyleSheets).toHaveLength(0)
+  const styles = [...root.querySelectorAll('style[data-mini]')]
+  expect(styles.map((st) => st.textContent)).toEqual([base, own])
+  expect(root.firstElementChild).toBe(styles[0]) // at the top of the shadow root
+  expect(getComputedStyle(root.querySelector('p')!).color).toBe('rgb(0, 0, 255)')
+  await tick() // later renders don't add more
+  expect(root.querySelectorAll('style[data-mini]')).toHaveLength(2)
+})
+
 it('light-DOM components use page styles', () => {
   const style = document.createElement('style')
   style.textContent = '.light-text { color: rgb(0, 128, 0); }'

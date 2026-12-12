@@ -6,7 +6,7 @@ A tiny single-file UI library for personal projects. No dependencies, ~9 KB gzip
 |---|---|
 | **Signals** | `signal`, `computed`, `effect`, `batch`, `untrack` |
 | **Templates** | `html`/`svg` tagged templates, `render`, keyed `each`, `when`, `unsafeHTML` |
-| **Components** | `Component` base class (typed props, shadow or light DOM, styles, lifecycle), `define`, `css` |
+| **Components** | `Component` base class (typed props, shadow or light DOM, shared styles, lifecycle), `define`, `css`, `ComponentStyles` |
 | **Behaviors** | `data-behavior` + `data-action` (Stimulus-style, delegated) |
 | **Fetch** | htmx-style `data-get/post/put/patch/delete`, `swap`, `trigger`, JSON `api`, `resource` |
 
@@ -135,6 +135,23 @@ define('todo-item', TodoItem)
 - **Props:** attribute names are the kebab-case of the prop name (`maxItems` → `max-items`). Removing an attribute resets the prop to its default. Declare types with `declare x: T` (no runtime field). Class-field defaults (`label = 'x'`) also work.
 - **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect. A render that throws is reported (`reportError`, so it shows in the console) instead of thrown. This applies to the first render too, so `mounted()` still runs, possibly with nothing rendered, and the next change to what `render()` read tries again.
 - **Shadow vs light DOM:** shadow DOM is the default. Set `static shadow = false` to render into the element itself so it uses page CSS. `static styles` apply only with shadow DOM.
+- **Styles:** `static styles` is a string or an array of strings, applied in order, so later entries win. Use an array to share CSS between components:
+
+  ```ts
+  // shared.ts
+  export const base = css`:host { display: block } button { font: inherit }`
+
+  class InvoiceCard extends Component {
+    static styles = [base, css`.total { font-weight: 600 }`]
+  }
+  class StatusPanel extends Component {
+    static styles = [base, css`.ok { color: green }`]
+  }
+  ```
+
+  - Each distinct string becomes one stylesheet, created once and shared by every component that lists it: `base` above is parsed once for both classes and all their instances.
+  - Nested arrays are flattened and empty strings skipped, so a subclass can add to its parent's styles: `static styles = [Parent.styles, css`…`]`. In TypeScript, give the parent the type `ComponentStyles` (`static styles: ComponentStyles = …`); otherwise its type is inferred as `string` and the subclass's array doesn't fit.
+  - Browsers without constructable stylesheets get one `<style>` per string at the top of the shadow root, in the same order. Keeping them separate means rules that apply to a whole stylesheet (`@namespace`, or a syntax error such as a missing `}`) stay inside their own string, as with shared sheets.
 - **Waiting for a render in tests:** `await tick()`.
 
 ## Behaviors: `data-behavior` / `data-action`
