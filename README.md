@@ -151,7 +151,7 @@ define('todo-item', TodoItem)
 
   - Each distinct string becomes one stylesheet, created once and shared by every component that lists it: `base` above is parsed once for both classes and all their instances.
   - Nested arrays are flattened and empty strings skipped, so a subclass can add to its parent's styles: `static styles = [Parent.styles, css`…`]`. In TypeScript, give the parent the type `ComponentStyles` (`static styles: ComponentStyles = …`); otherwise its type is inferred as `string` and the subclass's array doesn't fit.
-  - Browsers without constructable stylesheets get one `<style>` at the top of the shadow root with the strings joined in order, so the cascade is the same.
+  - Browsers without constructable stylesheets get one `<style>` per string at the top of the shadow root, in the same order. Keeping them separate means rules that apply to a whole stylesheet (`@namespace`, or a syntax error such as a missing `}`) stay inside their own string, as with shared sheets.
 - **Waiting for a render in tests:** `await tick()`.
 
 ## Behaviors: `data-behavior` / `data-action`

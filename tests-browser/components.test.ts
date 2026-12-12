@@ -129,7 +129,7 @@ it('classes listing the same string share one sheet; own strings get their own a
   expect(getComputedStyle(a.querySelector('p')!).marginTop).toBe('0px') // base still applies
 })
 
-it('without constructable stylesheets, the fallback <style> holds all the strings in order', async () => {
+it('without constructable stylesheets, each string gets its own fallback <style>, in order', async () => {
   const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync')!
   delete (CSSStyleSheet.prototype as any).replaceSync
   // A separate copy of the library (different URL), loaded while replaceSync is hidden.
@@ -137,8 +137,12 @@ it('without constructable stylesheets, the fallback <style> holds all the string
   const m: typeof import('../mini') = await import(/* @vite-ignore */ url).finally(() =>
     Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync),
   )
+  // The first string declares a default namespace. That must stay inside its own sheet, as it does
+  // with adopted sheets: joined into one <style>, it would stop the second string's `p` from matching.
+  const base = m.css`@namespace url(http://www.w3.org/2000/svg); circle { fill: red; } p { color: rgb(255, 0, 0); }`
+  const own = m.css`p { color: rgb(0, 0, 255); }`
   class Fallback extends m.Component {
-    static styles = [m.css`p { color: rgb(255, 0, 0); }`, [m.css`p { color: rgb(0, 0, 255); }`]]
+    static styles = [base, [own]]
     render() {
       return m.html`<p>x</p>`
     }
@@ -147,10 +151,12 @@ it('without constructable stylesheets, the fallback <style> holds all the string
   document.body.innerHTML = '<x-fallback-styles></x-fallback-styles>'
   const root = document.querySelector('x-fallback-styles')!.shadowRoot!
   expect(root.adoptedStyleSheets).toHaveLength(0)
-  const styles = root.querySelectorAll('style[data-mini]')
-  expect(styles).toHaveLength(1)
-  expect(styles[0].textContent).toBe('p { color: rgb(255, 0, 0); }\np { color: rgb(0, 0, 255); }')
+  const styles = [...root.querySelectorAll('style[data-mini]')]
+  expect(styles.map((st) => st.textContent)).toEqual([base, own])
+  expect(root.firstElementChild).toBe(styles[0]) // at the top of the shadow root
   expect(getComputedStyle(root.querySelector('p')!).color).toBe('rgb(0, 0, 255)')
+  await tick() // later renders don't add more
+  expect(root.querySelectorAll('style[data-mini]')).toHaveLength(2)
 })
 
 it('light-DOM components use page styles', () => {

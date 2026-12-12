@@ -1144,16 +1144,21 @@ export class Component extends HTMLElement {
   }
 
   /**
-   * Without constructable stylesheets, styles go in a <style> at the top of the shadow root. Checked after
-   * each render: the first successful render clears the root, even when it follows a failed one.
+   * Without constructable stylesheets, styles go at the top of the shadow root: one <style> per string, so
+   * sheet-scoped rules (@namespace, a syntax error) stay in their own sheet as with adopted sheets. Checked
+   * after each render: the first successful render clears the root, even when it follows a failed one.
    */
   #fallbackStyle(root: Element | ShadowRoot) {
     const ctor = this.constructor as unknown as ComponentClass
-    if (canAdopt || !ctor.shadow || !this.#css.length || root.querySelector('style[data-mini]')) return
-    const style = document.createElement('style')
-    style.dataset.mini = ''
-    style.textContent = this.#css.join('\n')
-    root.prepend(style)
+    if (canAdopt || !ctor.shadow || root.querySelector('style[data-mini]')) return
+    root.prepend(
+      ...this.#css.map((text) => {
+        const style = document.createElement('style')
+        style.dataset.mini = ''
+        style.textContent = text
+        return style
+      }),
+    )
   }
 
   connectedCallback() {

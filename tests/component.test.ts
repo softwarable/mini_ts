@@ -392,7 +392,7 @@ describe('Component', () => {
     }
   })
 
-  it('without constructable stylesheets, one <style> holds the strings in order', async () => {
+  it('without constructable stylesheets, each string gets its own <style>, in order', async () => {
     let owner = CSSStyleSheet.prototype
     while (!Object.hasOwn(owner, 'replaceSync')) owner = Object.getPrototypeOf(owner)
     const replaceSync = Object.getOwnPropertyDescriptor(owner, 'replaceSync')!
@@ -417,9 +417,8 @@ describe('Component', () => {
     const u = tag('x-fallback-bare')
     m.define(u, Bare)
     document.body.innerHTML = `<${t}></${t}><${u}></${u}>`
-    const styles = document.querySelector(t)!.shadowRoot!.querySelectorAll('style')
-    expect(styles).toHaveLength(1)
-    expect(styles[0].textContent).toBe('p { margin: 0; }\np { color: red; }')
+    const styles = [...document.querySelector(t)!.shadowRoot!.querySelectorAll('style')]
+    expect(styles.map((st) => st.textContent)).toEqual(['p { margin: 0; }', 'p { color: red; }'])
     expect(document.querySelector(u)!.shadowRoot!.querySelector('style')).toBeNull()
   })
 
