@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Component, css, define, each, html, signal, tick } from '../mini'
+import { Component, type ComponentStyles, css, define, each, html, signal, tick } from '../mini'
 
 const text = (el: Element | ShadowRoot | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
 
@@ -260,6 +260,40 @@ describe('Component', () => {
     expect(text(root)).toBe('styled')
   })
 
+  it('static styles: an array is adopted in order, sharing one sheet per distinct string', () => {
+    const base = css`p { margin: 0; }`
+    class Card extends Component {
+      // Annotated so subclasses can extend it with an array (see the README).
+      static styles: ComponentStyles = [base, css`p { color: red; }`]
+    }
+    class Plain extends Component {
+      static styles = base // a single string still works
+    }
+    class Wide extends Card {
+      static styles = [Card.styles, '', [css`p { padding: 0; }`]] // nested arrays flatten; empty strings are skipped
+    }
+    class Bare extends Component {
+      static styles = []
+    }
+    const make = (ctor: CustomElementConstructor) => {
+      const t = tag('x-sheet')
+      define(t, ctor)
+      const el = document.createElement(t)
+      document.body.append(el)
+      return el.shadowRoot!.adoptedStyleSheets
+    }
+    const card = make(Card)
+    const plain = make(Plain)
+    const wide = make(Wide)
+    expect(card).toHaveLength(2)
+    expect(plain).toHaveLength(1)
+    expect(plain[0]).toBe(card[0]) // the same string, the same sheet
+    expect(wide).toHaveLength(3)
+    expect([wide[0], wide[1]]).toEqual([card[0], card[1]])
+    expect(new Set([...card, ...wide]).size).toBe(3)
+    expect(make(Bare)).toHaveLength(0)
+  })
+
   it('lifecycle: mounted (with cleanup), updated, unmounted; stops rendering when detached', async () => {
     const log: string[] = []
     class Life extends Component {
@@ -356,6 +390,37 @@ describe('Component', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('without constructable stylesheets, one <style> holds the strings in order', async () => {
+    let owner = CSSStyleSheet.prototype
+    while (!Object.hasOwn(owner, 'replaceSync')) owner = Object.getPrototypeOf(owner)
+    const replaceSync = Object.getOwnPropertyDescriptor(owner, 'replaceSync')!
+    delete (owner as any).replaceSync
+    vi.resetModules()
+    const m = await import('../mini').finally(() => Object.defineProperty(owner, 'replaceSync', replaceSync))
+    const base = m.css`p { margin: 0; }`
+    class Card extends m.Component {
+      static styles = [base, [m.css`p { color: red; }`]]
+      render() {
+        return m.html`<p>x</p>`
+      }
+    }
+    class Bare extends m.Component {
+      static styles = []
+      render() {
+        return m.html`<p>x</p>`
+      }
+    }
+    const t = tag('x-fallback-card')
+    m.define(t, Card)
+    const u = tag('x-fallback-bare')
+    m.define(u, Bare)
+    document.body.innerHTML = `<${t}></${t}><${u}></${u}>`
+    const styles = document.querySelector(t)!.shadowRoot!.querySelectorAll('style')
+    expect(styles).toHaveLength(1)
+    expect(styles[0].textContent).toBe('p { margin: 0; }\np { color: red; }')
+    expect(document.querySelector(u)!.shadowRoot!.querySelector('style')).toBeNull()
   })
 
   it('does not lose updates when reconnected with an old render pending', async () => {

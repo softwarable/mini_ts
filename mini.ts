@@ -951,6 +951,22 @@ export function css(strings: TemplateStringsArray, ...values: unknown[]): string
   return String.raw({ raw: strings }, ...values)
 }
 
+/** Component styles: CSS text, or arrays of it (nested arrays allowed), applied in order. */
+export type ComponentStyles = string | readonly ComponentStyles[]
+
+/** One constructable sheet per distinct CSS text, shared by every class that lists it. */
+const sheets = new Map<string, CSSStyleSheet>()
+
+function sheetFor(text: string): CSSStyleSheet {
+  let sheet = sheets.get(text)
+  if (!sheet) {
+    sheet = new CSSStyleSheet()
+    sheet.replaceSync(text)
+    sheets.set(text, sheet)
+  }
+  return sheet
+}
+
 const canAdopt =
   typeof Document !== 'undefined' &&
   'adoptedStyleSheets' in Document.prototype &&
@@ -959,7 +975,7 @@ const canAdopt =
 
 interface ComponentClass {
   props: Record<string, PropDef>
-  styles?: string
+  styles?: ComponentStyles
   shadow: boolean
   _meta?: Meta
 }
@@ -967,7 +983,7 @@ interface ComponentClass {
 interface Meta {
   props: Map<string, Required<Omit<PropOptions, 'attribute'>> & { attribute: string | false }>
   attrs: Map<string, string> // attribute name -> prop name
-  sheet?: CSSStyleSheet
+  css?: string[] // static styles, flattened, without empty strings
 }
 
 function meta(ctor: ComponentClass & Function): Meta {
@@ -1023,7 +1039,8 @@ function fromAttr(v: string | null, type: PropType, fallback: unknown): unknown 
  */
 export class Component extends HTMLElement {
   static props: Record<string, PropDef> = {}
-  static styles?: string
+  /** CSS for the shadow root: a string or an array (nested allowed); later entries win. */
+  static styles?: ComponentStyles
   /** Render into a shadow root (true) or directly into the element (false). */
   static shadow = true
 
@@ -1061,23 +1078,21 @@ export class Component extends HTMLElement {
     return meta(this.constructor as unknown as ComponentClass & Function)
   }
 
+  /** The class's styles as a flat list of non-empty strings, worked out once per class. */
+  get #css(): string[] {
+    const m = this.#meta
+    return (m.css ??= ([(this.constructor as unknown as ComponentClass).styles] as unknown[])
+      .flat(Infinity)
+      .filter((c): c is string => !!c))
+  }
+
   /** The node templates render into (shadow root or the element itself). */
   get renderRoot(): Element | ShadowRoot {
     const ctor = this.constructor as unknown as ComponentClass
     if (!ctor.shadow) return this
     if (this.shadowRoot) return this.shadowRoot
     const root = this.attachShadow({ mode: 'open' })
-    const styles = ctor.styles
-    if (styles) {
-      const m = this.#meta
-      if (canAdopt) {
-        if (!m.sheet) {
-          m.sheet = new CSSStyleSheet()
-          m.sheet.replaceSync(styles)
-        }
-        root.adoptedStyleSheets = [m.sheet]
-      }
-    }
+    if (canAdopt) root.adoptedStyleSheets = this.#css.map(sheetFor)
     return root
   }
 
@@ -1134,10 +1149,10 @@ export class Component extends HTMLElement {
    */
   #fallbackStyle(root: Element | ShadowRoot) {
     const ctor = this.constructor as unknown as ComponentClass
-    if (canAdopt || !ctor.shadow || !ctor.styles || root.querySelector('style[data-mini]')) return
+    if (canAdopt || !ctor.shadow || !this.#css.length || root.querySelector('style[data-mini]')) return
     const style = document.createElement('style')
     style.dataset.mini = ''
-    style.textContent = ctor.styles
+    style.textContent = this.#css.join('\n')
     root.prepend(style)
   }
 
