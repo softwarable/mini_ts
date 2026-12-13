@@ -1460,6 +1460,52 @@ describe('custom confirm dialogs (config.confirm)', () => {
     }
   })
 
+  it('a late answer is dropped after stop(), or after the element was removed and put back', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `<div id="box"><button data-post="/save" data-confirm="Save?">s</button></div>`
+    await tick()
+    const button = document.querySelector('button')!
+    button.click()
+    await settle()
+    stop()
+    asked[0].answer(true)
+    await settle()
+    stop = start()
+    await tick()
+
+    button.click()
+    await settle()
+    button.remove()
+    await tick() // the observer unmounts it
+    document.getElementById('box')!.append(button)
+    await tick()
+    asked[1].answer(true)
+    await settle()
+    expect(requests.length).toBe(0)
+    button.click() // a fresh question still works
+    await settle()
+    asked[2].answer(true)
+    await settle()
+    expect(requests.length).toBe(1)
+  })
+
+  it('ignores delayed triggers that arrive while asking', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `<form data-post="/save" data-confirm="Save?" data-trigger="submit delay:30ms"><input name="a" value="1"></form>`
+    await tick()
+    const form = document.querySelector('form')!
+    const submit = () => form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))
+    submit()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(asked).toHaveLength(1)
+    submit() // while the dialog is open
+    asked[0].answer(true)
+    await settle()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(asked).toHaveLength(1)
+    expect(requests.length).toBe(1)
+  })
+
   it('does not send when the element left the page while asking', async () => {
     const asked = dialog()
     document.body.innerHTML = `<button data-post="/save" data-confirm="Save?">s</button>`

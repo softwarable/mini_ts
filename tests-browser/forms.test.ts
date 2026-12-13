@@ -174,3 +174,43 @@ it('a custom <dialog> confirm: real double click asks once, then sends the click
     config.confirm = original
   }
 })
+
+it('the README <dialog> confirm: Escape after an earlier yes means no', async () => {
+  const original = config.confirm
+  document.body.innerHTML = `
+    <dialog id="confirm">
+      <form method="dialog"><p></p><button value="no">Cancel</button><button value="yes">Delete</button></form>
+    </dialog>
+    <form action="/test-api/echo" method="post" data-fetch data-target="#out" data-confirm="Delete?">
+      <button name="n" value="1">Delete</button>
+    </form><div id="out">untouched</div>`
+  // The README example, as written there.
+  config.confirm = (message, source) =>
+    new Promise<boolean>((resolve) => {
+      const dialog = document.querySelector<HTMLDialogElement>('#confirm')!
+      dialog.querySelector('p')!.textContent = message
+      dialog.returnValue = '' // clear the last answer (some browsers keep it on Escape; Chromium clears it)
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true })
+      dialog.showModal()
+    })
+  const before = events('mini:before')
+  try {
+    const submit = document.querySelector<HTMLButtonElement>('form[data-confirm] button')!
+    const dialog = document.querySelector<HTMLDialogElement>('#confirm')!
+    await userEvent.click(submit)
+    await waitFor(() => expect(dialog.open).toBe(true))
+    await userEvent.click(dialog.querySelector('button[value="yes"]')!)
+    await waitFor(() => expect(echo().method).toBe('POST'))
+    expect(before).toHaveLength(1)
+
+    submit.click()
+    await waitFor(() => expect(dialog.open).toBe(true))
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(dialog.open).toBe(false))
+    await new Promise((r) => setTimeout(r, 150))
+    expect(before).toHaveLength(1) // not sent again
+  } finally {
+    before.off()
+    config.confirm = original
+  }
+})

@@ -376,6 +376,7 @@ config.confirm = (message, source) =>
   new Promise<boolean>((resolve) => {
     const dialog = document.querySelector<HTMLDialogElement>('#confirm')!
     dialog.querySelector('p')!.textContent = message
+    dialog.returnValue = '' // clear the last answer (some browsers keep it when Escape closes)
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true })
     dialog.showModal()
   })
@@ -388,9 +389,10 @@ config.confirm = (message, source) =>
 ```
 
 - `source` is the element with `data-confirm`, so the dialog can read more from it (`source.dataset.confirmTitle`, a danger style…).
-- **While the dialog is open,** repeat clicks and submits on that element are ignored and kept from the browser: no second dialog, no native submit.
+- **While the dialog is open,** repeat clicks and submits on that element are ignored and kept from the browser: no second dialog, no native submit. This also applies with `delay:`.
 - **On yes,** the request goes out as if there had been no question. A form sends its fields as they are then, plus the submit button that was clicked. `mini:before` fires after the answer, not before.
-- **Nothing is sent** on no, when the function throws or its promise rejects (logged with a `mini:` prefix), or when the element left the page while the dialog was open.
+- **Nothing is sent** on no, when the function throws or its promise rejects (logged with a `mini:` prefix), or when the element left the page or `stop()` ran while the dialog was open. A late answer is then ignored, even if the element is back on the page.
+- **Reusing one `<dialog>`:** reset `returnValue` before opening it, as above. In some browsers Escape closes a dialog without changing `returnValue`, so it would still hold the previous answer, and an earlier "yes" would confirm again. (Current Chromium clears it; don't rely on that.)
 - `await trigger(el)` waits for the answer and then the request.
 
 ### Native forms and links: `data-fetch`

@@ -1698,9 +1698,13 @@ function markBusy(target: Element, delta: 1 | -1) {
   }
 }
 
-/** The element left the page: stop polling, drop its unsent (delayed) request and abort an in-flight read. */
+/**
+ * The element left the page: stop polling, drop its unsent request (delayed, or waiting for a
+ * confirm answer) and abort an in-flight read.
+ */
 function cancelRequest(el: Element) {
   cancelPoll(el)
+  asking.delete(el)
   clearTimeout(timers.get(el))
   timers.delete(el)
   const req = inflight.get(el)
@@ -1823,14 +1827,16 @@ export async function trigger(el: Element, submitter?: Element | null): Promise<
       return failed(error)
     }
     if (typeof (answer as PromiseLike<boolean> | undefined)?.then === 'function') {
-      // An async dialog: send once it says yes, if the element is still on the page.
-      const p = Promise.resolve(answer).then(
+      // An async dialog: send once it says yes, unless the question was dropped meanwhile (the
+      // element was unmounted, or stop() ran), like a delayed request that wasn't sent yet.
+      const p: Promise<void> = Promise.resolve(answer).then(
         (ok) => {
+          if (asking.get(el) !== p) return
           asking.delete(el)
           if (ok && el.isConnected) return startRequest(el, method, url, submitter)
         },
         (error) => {
-          asking.delete(el)
+          if (asking.get(el) === p) asking.delete(el)
           failed(error)
         },
       )
@@ -1966,6 +1972,8 @@ function onFetchEvent(e: Event, el: Element): boolean {
   if (e.type === 'submit' || (e.type === 'click' && el.matches('a, button, input[type=submit], input[type=image]'))) {
     e.preventDefault()
   }
+  // A confirm dialog is open for this element: ignore the repeat now, before any delay: is scheduled.
+  if (asking.has(el)) return true
   if (spec.delay) {
     clearTimeout(timers.get(el))
     timers.set(
