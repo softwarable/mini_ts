@@ -234,7 +234,7 @@ The server returns **HTML fragments**. mini sends the request when something hap
 | `data-swap` | How it goes in: `innerHTML` (default), `outerHTML`, `beforebegin`, `afterbegin`, `beforeend`, `afterend`, `delete`, `none` |
 | `data-select` | Only use the matching elements from the reply |
 | `data-vals` | Extra values as JSON: `data-vals='{"page":2}'` |
-| `data-confirm` | Ask `confirm()` first |
+| `data-confirm` | Ask first: the browser's `confirm()`, or your own dialog through `config.confirm` ([below](#confirm-dialogs-data-confirm)) |
 | `data-swap-error` | Error statuses whose HTML is still swapped in: `"422"`, `"422 409"`, `"4xx"` ([below](#error-responses-and-validation-forms)) |
 | `data-swap-oob` | In a **reply**: put this element into the page element with the same `id`, not into the target ([below](#out-of-band-swaps-data-swap-oob)) |
 
@@ -246,7 +246,7 @@ Every request goes through the same steps. If you understand these, you understa
 2. **Work out method and URL.** These come from `data-get`/`data-post`/… or, with `data-fetch`, from the form or link. The clicked submit button's `formaction`/`formmethod` can override a `data-fetch` form's.
 3. **Safety checks.**
    - A POST/PUT/PATCH/DELETE to another origin is refused here ([cross-origin rules](#cross-origin-rules)).
-   - `data-confirm` asks the user.
+   - `data-confirm` asks the user, and mini waits for the answer ([confirm dialogs](#confirm-dialogs-data-confirm)).
    - The `mini:before` event fires; calling `preventDefault()` on it cancels the request.
 4. **Collect values.**
    - A form sends its fields, plus the clicked submit button's `name=value`.
@@ -307,7 +307,7 @@ mini treats the two kinds of request differently, because aborting a request onl
 | **POST / PUT / PATCH / DELETE** | **Ignored**: one request, no duplicate save | Cancelled | **Keeps running.** The reply is swapped in if the target is still on the page. Events fire on `document`, with `source`. |
 
 Details:
-- **An ignored duplicate is still kept from the browser.** A double-clicked submit never turns into a native full-page POST, and `data-confirm` isn't asked twice.
+- **An ignored duplicate is still kept from the browser.** A double-clicked submit never turns into a native full-page POST, and `data-confirm` isn't asked twice, also while a custom dialog is still open.
 - **Mixed methods on one element.** A form can have a Preview button (GET) and a Save button (POST). What happens depends on the request that's pending: a pending write blocks new requests, while a pending read is replaced.
 - **`await trigger(el)`** while a write is pending waits for that write.
 
@@ -366,6 +366,32 @@ One reply can update several places. The main part goes into the target as usual
 - **`none`** skips that part. **A missing id or an unknown mode** is a `mini:` console error. Either way, the rest of the reply is still applied.
 - Content swapped in this way is activated like any other: behaviors, actions and fetch attributes work straight away.
 - `swap()` from code handles `data-swap-oob` the same way.
+
+### Confirm dialogs: `data-confirm`
+
+`data-confirm="Delete this invoice?"` asks before the request is sent. By default that's the browser's `confirm()` popup. To use your own dialog, set `config.confirm` to a function that returns `true`/`false`, or a promise of one:
+
+```ts
+config.confirm = (message, source) =>
+  new Promise<boolean>((resolve) => {
+    const dialog = document.querySelector<HTMLDialogElement>('#confirm')!
+    dialog.querySelector('p')!.textContent = message
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true })
+    dialog.showModal()
+  })
+```
+
+```html
+<dialog id="confirm">
+  <form method="dialog"><p></p><button value="no">Cancel</button><button value="yes">Delete</button></form>
+</dialog>
+```
+
+- `source` is the element with `data-confirm`, so the dialog can read more from it (`source.dataset.confirmTitle`, a danger style…).
+- **While the dialog is open,** repeat clicks and submits on that element are ignored and kept from the browser: no second dialog, no native submit.
+- **On yes,** the request goes out as if there had been no question. A form sends its fields as they are then, plus the submit button that was clicked. `mini:before` fires after the answer, not before.
+- **Nothing is sent** on no, when the function throws or its promise rejects (logged with a `mini:` prefix), or when the element left the page while the dialog was open.
+- `await trigger(el)` waits for the answer and then the request.
 
 ### Native forms and links: `data-fetch`
 

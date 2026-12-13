@@ -1383,6 +1383,11 @@ export const config = {
    * Set to null to disable.
    */
   csrf: { header: 'X-CSRF-Token', meta: 'csrf-token' } as CsrfConfig | null,
+  /**
+   * Asks before a data-confirm request is sent. Return a boolean, or a promise of one from your own
+   * dialog. Default: the browser's confirm().
+   */
+  confirm: ((message: string) => confirm(message)) as (message: string, source: Element) => boolean | PromiseLike<boolean>,
 }
 
 export type SwapMode = 'innerHTML' | 'outerHTML' | 'beforebegin' | 'afterbegin' | 'beforeend' | 'afterend' | 'delete' | 'none'
@@ -1677,6 +1682,7 @@ interface Inflight {
 }
 
 const inflight = new WeakMap<Element, Inflight>()
+const asking = new WeakMap<Element, Promise<void>>() // an unanswered config.confirm, per element
 const timers = new WeakMap<Element, ReturnType<typeof setTimeout>>()
 const busy = new WeakMap<Element, number>()
 
@@ -1789,9 +1795,12 @@ export async function trigger(el: Element, submitter?: Element | null): Promise<
     url = submitter.getAttribute('formaction') ?? url
     if (submitter.hasAttribute('formmethod')) method = formMethod(submitter.getAttribute('formmethod')) ?? method
   }
-  // A write is still running for this element (e.g. a double-clicked Save): ignore this one.
+  // A write is still running for this element (e.g. a double-clicked Save), or a confirmation is
+  // still open: ignore this one.
   const running = inflight.get(el)
   if (running && running.method !== 'GET') return running.promise
+  const pending = asking.get(el)
+  if (pending) return pending
 
   // Check and fetch the same absolute URL, so the origin check can't be fooled by <base href>.
   try {
@@ -1805,7 +1814,36 @@ export async function trigger(el: Element, submitter?: Element | null): Promise<
     return
   }
   const message = el.getAttribute('data-confirm')
-  if (message && !confirm(message)) return
+  if (message) {
+    const failed = (error: unknown) => console.error('mini: config.confirm failed', error)
+    let answer: boolean | PromiseLike<boolean>
+    try {
+      answer = config.confirm(message, el)
+    } catch (error) {
+      return failed(error)
+    }
+    if (typeof (answer as PromiseLike<boolean> | undefined)?.then === 'function') {
+      // An async dialog: send once it says yes, if the element is still on the page.
+      const p = Promise.resolve(answer).then(
+        (ok) => {
+          asking.delete(el)
+          if (ok && el.isConnected) return startRequest(el, method, url, submitter)
+        },
+        (error) => {
+          asking.delete(el)
+          failed(error)
+        },
+      )
+      asking.set(el, p)
+      return p
+    }
+    if (!answer) return
+  }
+  return startRequest(el, method, url, submitter)
+}
+
+/** The rest of trigger(), once confirmed: resolve the target, fire mini:before, send. */
+function startRequest(el: Element, method: string, url: string, submitter?: Element | null): Promise<void> | undefined {
   let target: Element | null
   try {
     target = resolveTarget(el)
@@ -1821,6 +1859,9 @@ export async function trigger(el: Element, submitter?: Element | null): Promise<
   }
   if (!emit(el, 'mini:before', { method, url, target }, true)) return
 
+  // Checked again after an async confirmation: a pending write is never aborted.
+  const running = inflight.get(el)
+  if (running && running.method !== 'GET') return running.promise
   running?.controller.abort() // a newer request replaces a pending read
   const controller = new AbortController()
   const promise = send(el, target, method, url, submitter, controller)

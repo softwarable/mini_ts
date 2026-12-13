@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { start } from '../mini'
+import { config, start } from '../mini'
 import { echo, events, waitFor } from './helpers'
 
 let stop: () => void
@@ -134,4 +134,43 @@ it('DELETE sends form values in the body, not the URL', async () => {
   await userEvent.click(document.querySelector('button')!)
   await waitFor(() => echo())
   expect(echo()).toMatchObject({ method: 'DELETE', query: {}, body: 'token=secret' })
+})
+
+it('a custom <dialog> confirm: real double click asks once, then sends the clicked button once', async () => {
+  const original = config.confirm
+  // An app-style confirm: a styled <dialog> that answers when one of its buttons is clicked.
+  config.confirm = (message) =>
+    new Promise<boolean>((resolve) => {
+      const dialog = document.createElement('dialog')
+      dialog.innerHTML = `<p>${message}</p><button value="no">Cancel</button><button value="yes">Delete</button>`
+      dialog.addEventListener('click', (e) => {
+        const b = (e.target as Element).closest('button')
+        if (!b) return
+        dialog.close()
+        dialog.remove()
+        resolve(b.value === 'yes')
+      })
+      document.body.append(dialog)
+      dialog.showModal()
+    })
+  const before = events('mini:before')
+  try {
+    document.body.innerHTML = `
+      <form action="/test-api/echo" method="post" data-fetch data-target="#out" data-confirm="Delete invoice?">
+        <input name="id" value="42"><button name="op" value="delete">Delete</button>
+      </form><div id="out">untouched</div>`
+    const submit = document.querySelector('form button')!
+    await userEvent.dblClick(submit)
+    await waitFor(() => expect(document.querySelectorAll('dialog[open]')).toHaveLength(1))
+    expect(document.querySelector('dialog p')!.textContent).toBe('Delete invoice?')
+    expect(location.pathname).not.toContain('/test-api/echo') // no native submit behind the dialog
+    await userEvent.click(document.querySelector('dialog button[value="yes"]')!)
+    await waitFor(() => expect(echo().method).toBe('POST'))
+    expect(echo().body).toBe('id=42&op=delete')
+    expect(before).toHaveLength(1)
+    expect(document.querySelectorAll('dialog')).toHaveLength(0)
+  } finally {
+    before.off()
+    config.confirm = original
+  }
 })

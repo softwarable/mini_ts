@@ -40,9 +40,12 @@ beforeEach(() => {
   stop = start()
 })
 
+const defaultConfirm = config.confirm
+
 afterEach(() => {
   stop()
   vi.unstubAllGlobals()
+  config.confirm = defaultConfirm
   config.headers = {}
   config.baseUrl = ''
   config.csrf = { header: 'X-CSRF-Token', meta: 'csrf-token' }
@@ -1347,5 +1350,125 @@ describe('out-of-band swaps (data-swap-oob)', () => {
     swap('#wrap', `<p id="inner">from main</p><p id="inner" data-swap-oob>from oob</p>`)
     expect(document.getElementById('inner')!.textContent).toBe('from oob')
     expect(document.querySelectorAll('#inner').length).toBe(1)
+  })
+})
+
+describe('custom confirm dialogs (config.confirm)', () => {
+  /** A config.confirm whose answers the test gives later, like a dialog waiting for a click. */
+  function dialog() {
+    const asked: { message: string; el: Element; answer: (ok: boolean) => void }[] = []
+    config.confirm = (message, el) => new Promise<boolean>((answer) => asked.push({ message, el, answer }))
+    return asked
+  }
+
+  it('waits for the answer: yes sends, no does not', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `<button data-delete="/items/1" data-confirm="Delete item?" data-target="#out">x</button><div id="out"></div>`
+    await tick()
+    const button = document.querySelector('button')!
+    const before = vi.fn()
+    button.addEventListener('mini:before', before)
+
+    button.click()
+    await settle()
+    expect(asked).toHaveLength(1)
+    expect(asked[0].message).toBe('Delete item?')
+    expect(asked[0].el).toBe(button)
+    expect(requests.length).toBe(0)
+    asked[0].answer(false)
+    await settle()
+    expect(requests.length).toBe(0)
+    expect(before).not.toHaveBeenCalled()
+
+    button.click()
+    await settle()
+    asked[1].answer(true)
+    await settle()
+    expect(requests.map((r) => r.method)).toEqual(['DELETE'])
+    expect(document.getElementById('out')!.textContent).toBe('ok')
+  })
+
+  it('a plain boolean answer works too, and the default is the browser confirm()', async () => {
+    document.body.innerHTML = `<button data-get="/a" data-confirm="Sure?">a</button>`
+    await tick()
+    const native = vi.fn(() => true)
+    vi.stubGlobal('confirm', native)
+    document.querySelector('button')!.click()
+    await settle()
+    expect(native).toHaveBeenCalledWith('Sure?')
+    config.confirm = () => false
+    document.querySelector('button')!.click()
+    await settle()
+    expect(requests.length).toBe(1)
+  })
+
+  it('ignores repeat triggers while asking, and keeps them from the browser', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `
+      <form data-post="/save" data-confirm="Save?" data-target="#out">
+        <input name="a" value="1"><button name="mode" value="draft">Save draft</button>
+      </form><div id="out"></div>`
+    await tick()
+    const form = document.querySelector('form')!
+    const button = form.querySelector('button')!
+    const first = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button })
+    const second = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button })
+    form.dispatchEvent(first)
+    form.dispatchEvent(second)
+    await settle()
+    expect([first.defaultPrevented, second.defaultPrevented]).toEqual([true, true])
+    expect(asked).toHaveLength(1)
+    asked[0].answer(true)
+    await settle()
+    expect(requests).toHaveLength(1)
+    expect(await requests[0].text()).toBe('a=1&mode=draft') // the clicked button is still sent
+  })
+
+  it('await trigger() resolves after the answer and the request', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `<div id="t" data-get="/x" data-confirm="Load?"></div>`
+    const done = trigger(document.getElementById('t')!)
+    await tick()
+    asked[0].answer(true)
+    await done
+    expect(document.getElementById('t')!.textContent).toBe('ok')
+  })
+
+  it('a failing config.confirm counts as no and is logged; the next trigger asks again', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      document.body.innerHTML = `<button data-get="/a" data-confirm="Sure?">a</button>`
+      await tick()
+      const button = document.querySelector('button')!
+      config.confirm = () => Promise.reject(new Error('dialog broke'))
+      button.click()
+      await settle()
+      config.confirm = () => {
+        throw new Error('sync throw')
+      }
+      button.click()
+      await settle()
+      expect(requests.length).toBe(0)
+      expect(error).toHaveBeenCalledTimes(2)
+      expect(String(error.mock.calls[0][0])).toMatch(/^mini: /)
+      config.confirm = () => true
+      button.click()
+      await settle()
+      expect(requests.length).toBe(1)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('does not send when the element left the page while asking', async () => {
+    const asked = dialog()
+    document.body.innerHTML = `<button data-post="/save" data-confirm="Save?">s</button>`
+    await tick()
+    document.querySelector('button')!.click()
+    await settle()
+    document.querySelector('button')!.remove()
+    asked[0].answer(true)
+    await settle()
+    expect(requests.length).toBe(0)
   })
 })
