@@ -226,6 +226,8 @@ class Effect implements Observer {
       this.#cleanup = typeof r === 'function' ? (r as Cleanup) : undefined
     } finally {
       current = prev
+      // Stopped from inside its own run: drop what this run subscribed to and returned.
+      if (this.#disposed) this.dispose()
       batchDepth--
       if (batchDepth === 0) flush()
     }
@@ -378,6 +380,7 @@ type PartSpec =
 
 interface Prepared {
   el: HTMLTemplateElement
+  /** In document order: the order a clone's walker meets their nodes. */
   specs: PartSpec[]
 }
 
@@ -479,7 +482,7 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
     // Place a marker for hole i based on where the scanner is.
     if (state === S.Text && !tagName) {
       out += `<!--m$${i}-->`
-    } else if (state === S.Dq || state === S.Sq || state === S.AfterEq) {
+    } else if (state === S.Dq || state === S.Sq || (state === S.AfterEq && /^(\s|\/?>|$)/.test(strings[i + 1]))) {
       if (!attrMarked) {
         names.set(i, out.slice(nameStart, nameEnd))
         const renamed = `m-${i}`
@@ -499,7 +502,9 @@ function markup(strings: TemplateStringsArray): { out: string; names: Map<number
           ? 'inside an HTML comment'
           : state === S.Raw
             ? `inside <${rawTag}>`
-            : 'in this position'
+            : state === S.Unq || state === S.AfterEq
+              ? 'next to text in an unquoted value (quote it)'
+              : 'in this position'
       throw new Error(
         `mini: bindings are not supported ${where}. Use a text or attribute-value position ` +
           `(for <textarea> use .value=\${…}). Template: ${strings.join('${…}').slice(0, 120)}`,
@@ -556,9 +561,6 @@ function prepare(result: TemplateResult): Prepared {
         `Check for bindings inside <textarea>, <style>, <script> or malformed HTML.`,
     )
   }
-  // Child parts update first so e.g. <select .value=${v}> sees its <option>s.
-  specs.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'child' ? -1 : 1))
-
   prepared = { el, specs }
   store.set(result.strings, prepared)
   return prepared
@@ -618,6 +620,8 @@ class BoolPart implements Part {
 }
 
 class PropPart implements Part {
+  #last: unknown = PropPart // nothing bound yet
+  #seen: unknown
   constructor(
     private el: Element,
     private name: string,
@@ -628,7 +632,17 @@ class PropPart implements Part {
     const el = this.el as any
     // read untracked: a component's prop is a signal, and the render setting it mustn't start
     // following it (a new object each render would make it render again, and again)
-    if (!Object.is(untrack(() => el[this.name]), v)) el[this.name] = v
+    const live = untrack(() => el[this.name])
+    // Same binding, and the element still reports what it did after the last write (a relative
+    // .src reads back absolute): nothing to do. A changed live value (typed text) is still reset.
+    // Form controls and numbers (.value, .scrollTop) are always assigned again: they may have been
+    // held back by options, limits or content that have changed since.
+    const settled = typeof live !== 'number' && !/^(INPUT|SELECT|TEXTAREA)$/.test(this.el.tagName)
+    if (settled && Object.is(v, this.#last) && Object.is(live, this.#seen)) return
+    this.#last = v
+    if (Object.is(live, v)) return void (this.#seen = live)
+    el[this.name] = v
+    this.#seen = untrack(() => el[this.name])
   }
 }
 
@@ -664,17 +678,19 @@ class Instance {
   clone(): DocumentFragment {
     const frag = document.importNode(this.tpl.el.content, true)
     const walker = document.createTreeWalker(frag, 129)
-    const specs = this.tpl.specs
-    const byNode = new Map<number, PartSpec[]>()
-    for (const s of specs) (byNode.get(s.node) ?? byNode.set(s.node, []).get(s.node)!).push(s)
-    const made = new Map<PartSpec, Part>()
+    // Child parts update first so e.g. <select .value=${v}> sees its <option>s.
+    const kids: Part[] = []
+    const rest: Part[] = []
     let index = -1
-    let node: Node | null
-    while (made.size < specs.length && (node = walker.nextNode())) {
-      index++
-      for (const s of byNode.get(index) ?? []) made.set(s, this.#make(s, node))
+    let node: Node | null = null
+    for (const s of this.tpl.specs) {
+      while (index < s.node) {
+        node = walker.nextNode()
+        index++
+      }
+      ;(s.kind === 'child' ? kids : rest).push(this.#make(s, node!))
     }
-    this.parts = specs.map((s) => made.get(s)!)
+    this.parts = kids.concat(rest)
     return frag
   }
   #make(s: PartSpec, node: Node): Part {
@@ -827,8 +843,8 @@ class ChildPart implements Part {
 
   #template(r: TemplateResult) {
     const tpl = prepare(r)
-    if (this.#kind === 'tpl' && this.#inst!.tpl === tpl) {
-      this.#inst!.update(r.values)
+    if (this.#kind === 'tpl' && this.#inst?.tpl === tpl) {
+      this.#inst.update(r.values)
       return
     }
     this.#to('tpl')
@@ -873,6 +889,8 @@ class ChildPart implements Part {
     const n = items.length
     const keys = items.map(r.key)
     if (new Set(keys).size !== n) throw new Error('mini: each() keys must be unique')
+    // Before any DOM change: a view that throws (bad data in one row) leaves the old list as it was.
+    const views = items.map(r.view)
 
     const oldIndex = new Map(old.map((e, i) => [e.key, i]))
     const source = new Int32Array(n).fill(-1)
@@ -892,16 +910,22 @@ class ChildPart implements Part {
     const stay = lis(source)
     const next: { key: unknown; part: ChildPart }[] = new Array(n)
     let anchor: Node = this.end
-    for (let i = n - 1; i >= 0; i--) {
-      let part: ChildPart
-      if (source[i] < 0) part = this.#newChild(anchor)
-      else {
-        part = old[source[i]].part
-        if (!stay[i]) moveRange(part.start, part.end, anchor)
+    try {
+      for (let i = n - 1; i >= 0; i--) {
+        let part: ChildPart
+        if (source[i] < 0) part = this.#newChild(anchor)
+        else {
+          part = old[source[i]].part
+          if (!stay[i]) moveRange(part.start, part.end, anchor)
+        }
+        part.setValue(views[i])
+        next[i] = { key: keys[i], part }
+        anchor = part.start
       }
-      part.setValue(r.view(items[i], i))
-      next[i] = { key: keys[i], part }
-      anchor = part.start
+    } catch (e) {
+      // Rows were removed/moved but not recorded: rebuild the list on the next render.
+      this.#to('empty')
+      throw e
     }
     this.#keyed = next
   }
@@ -988,10 +1012,14 @@ interface Meta {
 
 function meta(ctor: ComponentClass & Function): Meta {
   if (Object.hasOwn(ctor, '_meta')) return ctor._meta!
-  const m: Meta = { props: new Map(), attrs: new Map() }
-  for (const [name, def] of Object.entries(ctor.props ?? {})) {
+  const up = Object.getPrototypeOf(ctor)
+  const base = up === Component || up?.prototype instanceof Component ? meta(up) : undefined
+  const m: Meta = { props: new Map(base?.props), attrs: new Map(base?.attrs) }
+  for (const [name, def] of Object.entries(Object.hasOwn(ctor, 'props') ? ctor.props : {})) {
     const o: PropOptions = typeof def === 'function' ? { type: def } : def
     const attribute = o.attribute === undefined || o.attribute === true ? kebab(name) : o.attribute
+    const inherited = m.props.get(name)?.attribute
+    if (inherited) m.attrs.delete(inherited)
     m.props.set(name, { type: o.type, default: o.default, attribute, reflect: !!o.reflect })
     if (attribute) m.attrs.set(attribute, name)
     if (!(name in ctor.prototype) || !Object.getOwnPropertyDescriptor(ctor.prototype, name)?.get) {
@@ -1197,10 +1225,17 @@ export class Component extends HTMLElement {
   disconnectedCallback() {
     this.#effect?.dispose()
     this.#effect = undefined
-    this.#cleanup?.()
+    const cleanup = this.#cleanup
     this.#cleanup = undefined
-    this.unmounted?.()
+    // Runs inside the parent's render when the parent removes this element: don't subscribe it.
+    untrack(() => {
+      cleanup?.()
+      this.unmounted?.()
+    })
   }
+
+  /** Node.moveBefore() (keyed each() moves) keeps the element connected: no unmount/mount. */
+  connectedMoveCallback() {}
 
   /** Dispatch a bubbling, composed CustomEvent from this element. */
   emit<T>(type: string, detail?: T, init: EventInit = {}): boolean {
@@ -1898,7 +1933,8 @@ async function send(
   }
 
   const headers: Record<string, string> = { ...requestHeaders(method, url), 'X-Mini-Request': 'true', Accept: 'text/html' }
-  if (target.id) headers['X-Mini-Target'] = target.id
+  // A header value can't carry every character an id can: percent-encode ids that aren't plain ASCII.
+  if (target.id) headers['X-Mini-Target'] = /[^ -~]/.test(target.id) ? encodeURIComponent(target.id) : target.id
 
   el.setAttribute('data-loading', '')
   markBusy(target, 1)
@@ -1919,11 +1955,14 @@ async function send(
     if (controller.signal.aborted) return
     // `swapped` = the reply changed the page. The main part isn't swapped when the target left the
     // page while a write was running (nowhere to put it) or for data-swap="none"; out-of-band parts still are.
+    // A 204 has no content to put in, so it only counts for the modes that remove the target.
+    const mode = (el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode
     const put = () =>
+      (res.status !== 204 || mode === 'delete' || mode === 'outerHTML') &&
       insert(
         target.isConnected ? target : null,
         text,
-        (el.getAttribute('data-swap') ?? 'innerHTML') as SwapMode,
+        mode,
         el.getAttribute('data-select') ?? undefined,
       )
     if (!res.ok) {
@@ -2049,7 +2088,14 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Api
   }
   const text = res.status === 204 ? '' : await res.text()
   // An empty body is no data, even when the server labels it JSON.
-  const data = type.includes('json') || res.status === 204 ? (text ? JSON.parse(text) : undefined) : text
+  let data: unknown = text
+  if (type.includes('json') || res.status === 204) {
+    try {
+      data = text ? JSON.parse(text) : undefined
+    } catch (e) {
+      if (res.ok) throw e // an error reply keeps its status; the raw text is the data
+    }
+  }
   if (!res.ok) throw new ApiError(res.status, data, res)
   return data as T
 }

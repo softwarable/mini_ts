@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { each, effect, html, render, signal, svg, unsafeHTML, when } from '../mini'
+import { computed, each, effect, html, render, signal, svg, unsafeHTML, when } from '../mini'
 
 let root: HTMLElement
 
@@ -122,6 +122,43 @@ describe('attribute bindings', () => {
     expect(input.customData).toBe(data)
   })
 
+  it('.prop resets a value the user changed, even when the bound value is the same', () => {
+    const view = () => html`<input .value=${'abc'} />`
+    render(view(), root)
+    const input = root.querySelector('input')!
+    input.value = 'abcd' // typed
+    render(view(), root)
+    expect(input.value).toBe('abc')
+  })
+
+  it('.prop is not assigned again when the element reports the value in another form', () => {
+    // Like a relative .src, which reads back as an absolute URL: assigning it on every render
+    // would reload an <iframe> or restart a <video>.
+    let sets = 0
+    const values = new WeakMap<object, string>()
+    Object.defineProperty(HTMLElement.prototype, 'miniNorm', {
+      configurable: true,
+      get() {
+        return 'http://host' + values.get(this)
+      },
+      set(v: string) {
+        sets++
+        values.set(this, v)
+      },
+    })
+    try {
+      const view = (n: number, url: string) => html`<p>${n}</p><div .miniNorm=${url}></div>`
+      render(view(1, '/a'), root)
+      render(view(2, '/a'), root)
+      render(view(3, '/a'), root)
+      expect(sets).toBe(1)
+      render(view(4, '/b'), root)
+      expect(sets).toBe(2)
+    } finally {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).miniNorm
+    }
+  })
+
   it('.value on select applies after options are rendered', () => {
     const opts = ['a', 'b', 'c']
     render(html`<select .value=${'b'}>${opts.map((o) => html`<option value=${o}>${o}</option>`)}</select>`, root)
@@ -198,6 +235,13 @@ describe('errors', () => {
 
   it('rejects bindings inside textarea', () => {
     expect(() => render(html`<textarea>${'x'}</textarea>`, root)).toThrow(/textarea/)
+  })
+
+  it('rejects text right after an unquoted binding instead of dropping it', () => {
+    expect(() => render(html`<a href=${'/users'}/42>x</a>`, root)).toThrow(/not supported/)
+    // Still fine: whitespace, the end of the tag, or a self-closing slash after the value.
+    render(html`<input value=${'a'} name=${'b'}/><input value=${'c'}>`, root)
+    expect(out()).toBe('<input value="a" name="b"><input value="c">')
   })
 
   it('rejects multi-part values for special bindings', () => {
@@ -301,6 +345,38 @@ describe('lists', () => {
     expect(() => render(list(items(1, 1)), root)).toThrow(/unique/)
   })
 
+  it('keyed each(): a view that throws leaves the list as it was, and the next render works', () => {
+    type Row = { id: number; name: string | null }
+    const view = (rows: Row[]) => html`<ul>${each(rows, 'id', (r) => html`<li>${r.name!.toUpperCase()}</li>`)}</ul>`
+    const text = () => root.querySelector('ul')!.textContent
+    render(view([{ id: 1, name: 'a' }, { id: 2, name: 'b' }, { id: 3, name: 'c' }]), root)
+    const first = root.querySelector('li')
+    // Row 2 is gone and row 1 has bad data for one render.
+    expect(() => render(view([{ id: 1, name: null }, { id: 3, name: 'c' }]), root)).toThrow(TypeError)
+    expect(text()).toBe('ABC')
+    render(view([{ id: 1, name: 'a' }, { id: 3, name: 'c' }]), root)
+    expect(text()).toBe('AC')
+    expect(root.querySelector('li')).toBe(first)
+    render(view([{ id: 1, name: 'a' }, { id: 2, name: 'b' }, { id: 3, name: 'c' }]), root)
+    expect(text()).toBe('ABC')
+  })
+
+  it('keyed each(): a throw while filling a row in rebuilds the list on the next render', () => {
+    const bad = computed<string>(() => {
+      throw new Error('bad row')
+    })
+    type Row = { id: number; name: unknown }
+    const view = (rows: Row[]) => html`<ul>${each(rows, 'id', (r) => html`<li>${r.name}</li>`)}</ul>`
+    const text = () => root.querySelector('ul')!.textContent
+    render(view([{ id: 1, name: 'a' }, { id: 2, name: 'b' }, { id: 3, name: 'c' }]), root)
+    expect(() => render(view([{ id: 1, name: bad }, { id: 3, name: 'c' }]), root)).toThrow('bad row')
+    render(view([{ id: 1, name: 'a' }, { id: 3, name: 'c' }]), root)
+    expect(text()).toBe('ac')
+    render(view([{ id: 3, name: 'c' }, { id: 2, name: 'b' }, { id: 1, name: 'a' }]), root)
+    expect(text()).toBe('cba')
+    expect(root.querySelectorAll('li')).toHaveLength(3)
+  })
+
   it('each() accepts a key function and passes the index', () => {
     render(html`${each(['a', 'b'], (s) => s, (s, i) => html`<b>${i}:${s}</b>`)}`, root)
     expect(out()).toBe('<b>0:a</b><b>1:b</b>')
@@ -339,6 +415,20 @@ describe('render()', () => {
     root.replaceChildren(document.createElement('p'))
     render(view([3]), root)
     expect(out()).toBe('<i>3</i>')
+  })
+})
+
+describe('recovering from a failed render', () => {
+  it('a first render that throws while filling the template in does not break the container', () => {
+    const bad = computed<string>(() => {
+      throw new Error('boom')
+    })
+    const view = (v: unknown) => html`<p>${v}</p>`
+    expect(() => render(view(bad), root)).toThrow('boom')
+    render(view('ok'), root)
+    expect(out()).toBe('<p>ok</p>')
+    render(view('again'), root)
+    expect(out()).toBe('<p>again</p>')
   })
 })
 

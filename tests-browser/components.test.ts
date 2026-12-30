@@ -198,3 +198,34 @@ it('child components receive rich data through .prop bindings', async () => {
   const names = [...list.shadowRoot!.querySelectorAll('x-item')].map((i) => i.shadowRoot!.textContent)
   expect(names).toEqual(['Ada', 'Grace'])
 })
+
+it('a keyed each() move does not unmount and remount a component', async () => {
+  const log: string[] = []
+  class Moved extends Component {
+    static props = { label: String }
+    declare label: string
+    render() {
+      log.push('render ' + this.label)
+      return html`${this.label}`
+    }
+    mounted() {
+      log.push('mounted ' + this.label)
+    }
+    unmounted() {
+      log.push('unmounted ' + this.label)
+    }
+  }
+  define('x-moved', Moved)
+  const { render } = await import('../mini')
+  const root = document.createElement('div')
+  document.body.append(root)
+  const view = (ids: string[]) => html`${each(ids, (id) => id, (id) => html`<x-moved label=${id}></x-moved>`)}`
+  render(view(['a', 'b', 'c']), root)
+  await tick()
+  log.length = 0
+  render(view(['c', 'a', 'b']), root) // c is the one that moves
+  await tick()
+  expect([...root.querySelectorAll('x-moved')].map((el) => el.shadowRoot!.textContent)).toEqual(['c', 'a', 'b'])
+  // Needs Node.moveBefore(); without it the browser can only remove and re-insert.
+  if ('moveBefore' in Element.prototype) expect(log).toEqual([])
+})

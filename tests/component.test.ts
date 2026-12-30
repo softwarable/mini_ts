@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Component, type ComponentStyles, css, define, each, html, signal, tick } from '../mini'
+import { Component, type ComponentStyles, type PropDef, css, define, each, html, signal, tick, when } from '../mini'
 
 const text = (el: Element | ShadowRoot | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
 
@@ -474,5 +474,88 @@ describe('Component', () => {
     document.body.append(el)
     el.shadowRoot!.querySelector('button')!.click()
     expect(el.clicked).toBe(1)
+  })
+
+  it('a first render that fails inside the template is retried by a later change', async () => {
+    const report = vi.fn()
+    vi.stubGlobal('reportError', report)
+    try {
+      const user = signal<{ profile: { name: string } | null }>({ profile: null })
+      class Profile extends Component {
+        render() {
+          // Throws while the template is filled in (a row's view), not in render() itself.
+          return html`<section>${each([user.value], () => 1, (u) => html`<b>${u.profile!.name}</b>`)}</section>`
+        }
+      }
+      const t = tag('x-profile')
+      define(t, Profile)
+      const el = document.createElement(t)
+      document.body.append(el)
+      expect(report).toHaveBeenCalledOnce()
+      user.value = { profile: { name: 'Ada' } }
+      await tick()
+      expect(report).toHaveBeenCalledOnce()
+      expect(text(el.shadowRoot)).toBe('Ada')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('unmounted() and the mounted cleanup do not subscribe the parent that removed the element', async () => {
+    const show = signal(true)
+    const store = signal(0)
+    const renders = vi.fn()
+    class Child extends Component {
+      render() {
+        return html`child`
+      }
+      mounted() {
+        return () => void store.value
+      }
+      unmounted() {
+        void store.value // e.g. saving or logging state on teardown
+      }
+    }
+    const child = tag('x-teardown')
+    define(child, Child)
+    class Parent extends Component {
+      render() {
+        renders()
+        return html`${when(show.value, () => document.createElement(child))}`
+      }
+    }
+    const t = tag('x-teardown-parent')
+    define(t, Parent)
+    document.body.append(document.createElement(t))
+    show.value = false // the parent's render removes the child
+    await tick()
+    expect(renders).toHaveBeenCalledTimes(2)
+    store.value++
+    await tick()
+    expect(renders).toHaveBeenCalledTimes(2)
+  })
+
+  it('a subclass with its own static props keeps the props of its parent', async () => {
+    class Base extends Component {
+      static props: Record<string, PropDef> = { label: String, size: { type: Number, default: 1 } }
+      declare label: string
+      declare size: number
+    }
+    class Sub extends Base {
+      static props = { extra: String, size: { type: Number, default: 2 } }
+      declare extra: string
+      render() {
+        return html`${this.label}|${this.size}|${this.extra}`
+      }
+    }
+    const t = tag('x-sub')
+    define(t, Sub)
+    document.body.innerHTML = `<${t} label="hi" extra="more"></${t}>`
+    const el = document.querySelector(t) as Sub
+    expect(text(el.shadowRoot)).toBe('hi|2|more')
+    el.label = 'changed'
+    await tick()
+    expect(text(el.shadowRoot)).toBe('changed|2|more')
+    expect((Sub as typeof Component).observedAttributes.sort()).toEqual(['extra', 'label', 'size'])
   })
 })
