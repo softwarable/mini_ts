@@ -216,6 +216,17 @@ describe('effect re-runs', () => {
     expect(log).toEqual(['run 0', 'clean 0', 'run 1', 'clean 1'])
   })
 
+  it('re-runs after changing a signal it read, even if it reads it again', () => {
+    const s = signal(0)
+    const log: number[] = []
+    effect(() => {
+      const v = s.value
+      if (v < 3) s.value = v + 1
+      log.push(s.value) // the second read must not hide the change from the first
+    })
+    expect(log).toEqual([1, 2, 3, 3])
+  })
+
   it('completes a run before re-running after a synchronous write, so no cleanup is lost', () => {
     const count = signal(0)
     const live = new Set<number>()
@@ -248,5 +259,116 @@ describe('effect re-runs', () => {
     b.value = 1
     a.value = 2
     expect(log).toHaveLength(4)
+  })
+})
+
+describe('computed equality', () => {
+  it('readers re-run only when the result changes', () => {
+    const n = signal(1)
+    const even = computed(() => n.value % 2 === 0)
+    const seen: boolean[] = []
+    const cleanup = vi.fn()
+    effect(() => {
+      seen.push(even.value)
+      return cleanup
+    })
+    n.value = 3
+    n.value = 5
+    expect(seen).toEqual([false])
+    expect(cleanup).not.toHaveBeenCalled()
+    n.value = 6
+    n.value = 7
+    expect(seen).toEqual([false, true, false])
+  })
+
+  it('compares with Object.is: NaN is unchanged, a new object is a change, the same object is not', () => {
+    const n = signal(0)
+    const list: number[] = []
+    const runs = { nan: 0, fresh: 0, same: 0 }
+    const nan = computed(() => n.value * NaN)
+    const fresh = computed(() => ({ n: n.value }))
+    const same = computed(() => {
+      list.push(n.value) // changed in place
+      return list
+    })
+    effect(() => void (nan.value, runs.nan++))
+    effect(() => void (fresh.value, runs.fresh++))
+    effect(() => void (same.value, runs.same++))
+    n.value++
+    expect(runs).toEqual({ nan: 1, fresh: 2, same: 1 })
+  })
+
+  it('stops at the first unchanged computed in a chain', () => {
+    const n = signal(1)
+    const sign = computed(() => Math.sign(n.value))
+    const label = vi.fn(() => (sign.value > 0 ? 'plus' : 'minus'))
+    const text = computed(label)
+    const run = vi.fn(() => void text.value)
+    effect(run)
+    n.value = 2
+    expect(label).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledTimes(1)
+    n.value = -2
+    expect(label).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(text.value).toBe('minus')
+  })
+
+  it('a diamond runs its effect once, with consistent values', () => {
+    const n = signal(1)
+    const double = computed(() => n.value * 2)
+    const parity = computed(() => n.value % 2)
+    const seen: string[] = []
+    effect(() => void seen.push(`${double.value}/${parity.value}`))
+    n.value = 3 // parity is unchanged, double isn't
+    n.value = 4
+    expect(seen).toEqual(['2/1', '6/1', '8/0'])
+  })
+
+  it('does not compute something the effect no longer reads', () => {
+    const user = signal<{ name: string } | null>({ name: 'Ada' })
+    const loggedIn = computed(() => user.value !== null)
+    const name = vi.fn(() => user.value!.name) // would throw when logged out
+    const upper = computed(() => name().toUpperCase())
+    const seen: string[] = []
+    effect(() => void seen.push(loggedIn.value ? upper.value : 'nobody'))
+    user.value = null
+    expect(seen).toEqual(['ADA', 'nobody'])
+    expect(name).toHaveBeenCalledTimes(1)
+  })
+
+  it('failing and recovering are changes, even back to the same result', () => {
+    const report = vi.fn()
+    vi.stubGlobal('reportError', report)
+    try {
+      const bad = signal(false)
+      const c = computed(() => {
+        if (bad.value) throw new Error('bad')
+        return 'ok'
+      })
+      const seen: string[] = []
+      effect(() => void seen.push(c.value))
+      bad.value = true
+      expect(report).toHaveBeenCalledOnce()
+      bad.value = false
+      expect(seen).toEqual(['ok', 'ok'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a batch that puts the result back does not run the effect', () => {
+    const a = signal(1)
+    const b = signal(2)
+    const sum = computed(() => a.value + b.value)
+    const run = vi.fn(() => void sum.value)
+    effect(run)
+    batch(() => {
+      a.value = 2
+      b.value = 1
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    a.value = 5 // still subscribed
+    expect(run).toHaveBeenCalledTimes(2)
   })
 })

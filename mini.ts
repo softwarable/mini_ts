@@ -17,8 +17,17 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 interface Observer {
-  deps: Set<Set<Observer>>
+  /** What it read last time, in reading order, with the version it first saw. */
+  deps: Map<Source, number>
+  /** Something it read may have changed. */
   notify(): void
+}
+
+/** What a signal or computed shares with its readers. `version` goes up with every new value. */
+interface Source {
+  subs: Set<Observer>
+  version: number
+  computed?: Computed<unknown>
 }
 
 let current: Observer | null = null
@@ -26,28 +35,36 @@ let batchDepth = 0
 let flushing = false
 const pending = new Set<Effect>()
 
-function track(subs: Set<Observer>) {
-  if (current) {
-    subs.add(current)
-    current.deps.add(subs)
-  }
+function track(source: Source) {
+  // Keep the first version seen: a source the reader itself changes afterwards counts as changed.
+  if (!current || current.deps.has(source)) return
+  source.subs.add(current)
+  current.deps.set(source, source.version)
 }
 
 function unlink(o: Observer) {
-  for (const subs of o.deps) {
-    subs.delete(o)
-    if (subs.size === 0) {
-      const owner = owners.get(subs)
-      if (owner) scheduleRelease(owner)
-    }
+  for (const source of o.deps.keys()) {
+    source.subs.delete(o)
+    if (source.subs.size === 0 && source.computed) scheduleRelease(source.computed)
   }
   o.deps.clear()
+}
+
+/**
+ * Whether anything `o` read has a new value (or it hasn't read anything yet). Computeds are brought
+ * up to date in reading order, stopping at the first change: what was read after it may no longer apply.
+ */
+function stale(o: Observer): boolean {
+  for (const [source, seen] of o.deps) {
+    source.computed?.refresh()
+    if (source.version !== seen) return true
+  }
+  return !o.deps.size
 }
 
 // A computed with no subscribers lets go of its sources, so a long-lived signal doesn't keep
 // every computed that ever read it alive. Release waits a microtask: an effect re-running drops
 // its subscriptions and takes them again synchronously, and must not lose the cached value.
-const owners = new WeakMap<Set<Observer>, Computed<unknown>>()
 const releasing = new Set<Computed<unknown>>()
 let releaseQueued = false
 
@@ -119,19 +136,20 @@ export abstract class ReadonlySignal<T = unknown> {
 
 export class Signal<T = unknown> extends ReadonlySignal<T> {
   #v: T
-  #subs = new Set<Observer>()
+  #source: Source = { subs: new Set(), version: 0 }
   constructor(v: T) {
     super()
     this.#v = v
   }
   get value(): T {
-    track(this.#subs)
+    track(this.#source)
     return this.#v
   }
   set value(v: T) {
     if (Object.is(v, this.#v)) return
     this.#v = v
-    notifyAll(this.#subs)
+    this.#source.version++
+    notifyAll(this.#source.subs)
   }
   peek(): T {
     return this.#v
@@ -139,48 +157,60 @@ export class Signal<T = unknown> extends ReadonlySignal<T> {
 }
 
 class Computed<T> extends ReadonlySignal<T> implements Observer {
-  deps = new Set<Set<Observer>>()
-  #subs = new Set<Observer>()
+  deps = new Map<Source, number>()
+  #source: Source = { subs: new Set(), version: 0, computed: this as Computed<unknown> }
+  /** A source may have changed since the last refresh(). */
   #dirty = true
   #v!: T
   #error: { e: unknown } | undefined
   constructor(private fn: () => T) {
     super()
-    owners.set(this.#subs, this as Computed<unknown>)
   }
   /** @internal Drop the subscriptions to its sources if nothing reads it anymore. */
   releaseIfUnused() {
-    if (this.#subs.size || !this.deps.size) return
+    if (this.#source.subs.size || !this.deps.size) return
     unlink(this)
     this.#dirty = true
   }
   notify() {
     if (this.#dirty) return
     this.#dirty = true
-    for (const s of [...this.#subs]) s.notify()
+    for (const s of [...this.#source.subs]) s.notify()
   }
-  get value(): T {
-    track(this.#subs)
-    return this.peek()
-  }
-  peek(): T {
-    if (this.#dirty) {
+  /** @internal Bring the value up to date. The version only goes up when the result changed. */
+  refresh() {
+    if (this.#dirty && stale(this)) {
       unlink(this)
       const prev = current
       current = this
+      const failed = this.#error
       try {
-        this.#v = this.fn()
+        const v = this.fn()
         this.#error = undefined
+        if (failed || !Object.is(v, this.#v)) this.#source.version++
+        this.#v = v
       } catch (e) {
         // Keep the deps read before the throw, so a later change re-runs it.
         this.#error = { e }
+        this.#source.version++
       } finally {
         current = prev
       }
-      this.#dirty = false
     }
+    this.#dirty = false
+  }
+  get value(): T {
+    this.refresh()
+    track(this.#source)
+    return this.#read()
+  }
+  peek(): T {
+    this.refresh()
+    return this.#read()
+  }
+  #read(): T {
     // Read outside any effect: don't stay subscribed to the sources (until something subscribes).
-    if (!this.#subs.size && this.deps.size) scheduleRelease(this as Computed<unknown>)
+    if (!this.#source.subs.size && this.deps.size) scheduleRelease(this as Computed<unknown>)
     if (this.#error) throw this.#error.e
     return this.#v
   }
@@ -189,7 +219,7 @@ class Computed<T> extends ReadonlySignal<T> implements Observer {
 type Cleanup = () => void
 
 class Effect implements Observer {
-  deps = new Set<Set<Observer>>()
+  deps = new Map<Source, number>()
   #cleanup: Cleanup | undefined
   #disposed = false
   constructor(
@@ -201,9 +231,10 @@ class Effect implements Observer {
     if (this.schedule) this.schedule(() => this.runSafely())
     else pending.add(this)
   }
+  /** Run if something it read has a new value (always the first time), reporting errors. */
   runSafely() {
     try {
-      this.run()
+      if (stale(this)) this.run()
     } catch (error) {
       reportEffectError(error)
     }
@@ -247,7 +278,10 @@ export function signal<T>(value: T): Signal<T> {
   return new Signal(value)
 }
 
-/** Derived value; recomputed lazily when the signals it reads change. */
+/**
+ * Derived value; recomputed lazily when the signals it reads change. Readers only re-run when the
+ * result is a different value (Object.is), as with a signal.
+ */
 export function computed<T>(fn: () => T): ReadonlySignal<T> {
   return new Computed(fn)
 }

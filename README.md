@@ -38,6 +38,12 @@ count.peek()                               // same
 
 Effects run synchronously after a write. An effect that keeps changing a signal it reads throws `mini: effect loop detected`.
 
+Setting a signal to the value it already has does nothing. A `computed` works the same way: effects, components and other computeds that read it only re-run when its result is a different value. A component that reads `computed(() => cart.value.length > 0)` doesn't render again for every item added. Values are compared with `Object.is`, so return a new array or object to signal a change; one changed in place and returned again counts as the same value:
+
+```ts
+const sorted = computed(() => [...items.value].sort()) // a new array each time: readers re-run
+```
+
 A `computed` is lazy and cached. Once nothing reads it anymore (its effects were stopped, or it was only read outside an effect), it lets go of its sources at the next microtask, so a long-lived signal doesn't keep it alive. Reading it again recomputes it and subscribes again.
 
 ## Templates
