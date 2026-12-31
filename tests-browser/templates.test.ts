@@ -62,3 +62,25 @@ it('form values and scroll positions are assigned again when what limits them ch
   expect(box.scrollTop).toBeGreaterThan(before) // still at the bottom
   expect(box.scrollTop + box.clientHeight).toBeGreaterThanOrEqual(box.scrollHeight - 1)
 })
+
+it('a custom element that holds a value back gets it again on the next render', () => {
+  // Like a third-party select: it only accepts a value that is among its options.
+  class PickOne extends HTMLElement {
+    #value = ''
+    get options() {
+      return (this.getAttribute('options') ?? '').split(' ')
+    }
+    get value() {
+      return this.#value
+    }
+    set value(v: string) {
+      this.#value = this.options.includes(v) ? v : ''
+    }
+  }
+  customElements.define('x-pick-one', PickOne)
+  const root = document.createElement('div')
+  const view = (options: string) => html`<x-pick-one options=${options} .value=${'b'}></x-pick-one>`
+  render(view('a c'), root)
+  render(view('a b'), root)
+  expect(root.querySelector<PickOne>('x-pick-one')!.value).toBe('b')
+})

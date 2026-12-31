@@ -635,9 +635,9 @@ class PropPart implements Part {
     const live = untrack(() => el[this.name])
     // Same binding, and the element still reports what it did after the last write (a relative
     // .src reads back absolute): nothing to do. A changed live value (typed text) is still reset.
-    // Form controls and numbers (.value, .scrollTop) are always assigned again: they may have been
-    // held back by options, limits or content that have changed since.
-    const settled = typeof live !== 'number' && !/^(INPUT|SELECT|TEXTAREA)$/.test(this.el.tagName)
+    // Form controls, custom elements and numbers (.value, .scrollTop) are always assigned again: they
+    // may have been held back by options, limits or content that have changed since.
+    const settled = typeof live !== 'number' && !/^(INPUT|SELECT|TEXTAREA)$|-/.test(this.el.tagName)
     if (settled && Object.is(v, this.#last) && Object.is(live, this.#seen)) return
     this.#last = v
     if (Object.is(live, v)) return void (this.#seen = live)
