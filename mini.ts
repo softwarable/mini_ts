@@ -1334,8 +1334,14 @@ interface ActionSpec {
 
 const actionCache = new Map<string, ActionSpec[]>()
 
+/** <input type="button|submit|reset|image">: clicked like a <button>, never fires input or change. */
+function isInputButton(el: Element): boolean {
+  return el instanceof HTMLInputElement && /^(button|submit|reset|image)$/.test(el.type)
+}
+
 function defaultActionEvent(el: Element): string {
   const tag = el.tagName
+  if (isInputButton(el)) return 'click'
   if (tag === 'FORM') return 'submit'
   if (tag === 'SELECT') return 'change'
   if (tag === 'INPUT' || tag === 'TEXTAREA') return 'input'
@@ -1343,7 +1349,7 @@ function defaultActionEvent(el: Element): string {
 }
 
 function parseActions(el: Element, attr: string): ActionSpec[] {
-  const key = el.tagName + '|' + attr
+  const key = defaultActionEvent(el) + '|' + attr
   let specs = actionCache.get(key)
   if (specs) return specs
   specs = attr
@@ -1464,6 +1470,7 @@ const triggerCache = new Map<string, TriggerSpec[]>()
 
 function defaultTrigger(el: Element): string {
   const tag = el.tagName
+  if (isInputButton(el)) return 'click'
   if (tag === 'FORM') return 'submit'
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return 'change'
   return 'click'
@@ -1553,8 +1560,9 @@ function collect(el: Element, method: string, submitter?: Element | null): FormD
   // FormData(form) excludes buttons. A button that owns data-post/etc. handles
   // its click directly rather than arriving as a SubmitEvent.submitter, so keep
   // its action name/value alongside the rest of the enclosing form fields.
-  if (form && el instanceof HTMLButtonElement && el !== submitter && el.name) {
-    fd.append(el.name, el.value)
+  const button = el as HTMLButtonElement | HTMLInputElement
+  if (form && (el instanceof HTMLButtonElement || isInputButton(el)) && el !== submitter && button.name) {
+    fd.append(button.name, button.value)
   }
   // When the enclosing form was collected, the triggering field is already in
   // FormData (including repeated `name[]` values). Adding it again would either
@@ -1993,6 +2001,8 @@ function swapsError(el: Element, status: number): boolean {
 }
 
 function onFetchEvent(e: Event, el: Element): boolean {
+  // data-trigger="load" means "on mount" (see mount()), not the load event of an <img> or <iframe>.
+  if (e.type === 'load') return false
   const spec = triggers(el).find((t) => t.event === e.type)
   if (!spec) return false
   const submitter = (e as SubmitEvent).submitter ?? null
@@ -2260,7 +2270,7 @@ function rootElement(): Element {
 }
 
 function listen(type: string) {
-  if (listening.has(type) || type === 'load') return
+  if (listening.has(type)) return
   listening.add(type)
   root.addEventListener(type, onEvent, NON_BUBBLING.has(type))
 }

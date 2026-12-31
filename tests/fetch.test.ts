@@ -260,6 +260,38 @@ describe('data-get / data-post', () => {
   })
 })
 
+describe('input buttons', () => {
+  it('data-get on an input button defaults to click, other inputs still to change', async () => {
+    for (const type of ['button', 'submit', 'reset', 'image']) {
+      requests = []
+      document.body.innerHTML = `<input type="${type}" data-get="/x" data-target="#out"><div id="out"></div>`
+      await tick()
+      document.querySelector('input')!.click()
+      await settle()
+      expect(requests.length, type).toBe(1)
+    }
+    requests = []
+    document.body.innerHTML = `<input type="checkbox" data-get="/x" data-target="#out"><div id="out"></div>`
+    await tick()
+    const box = document.querySelector('input')!
+    box.click() // one click fires click and change: only change counts
+    await settle()
+    expect(requests.length).toBe(1)
+  })
+
+  it('an input button that posts its form sends its own name and value, once', async () => {
+    for (const type of ['button', 'submit']) {
+      requests = []
+      document.body.innerHTML = `<form><input name="a" value="1"><input type="${type}" name="op" value="save" data-post="/x" data-target="#out"></form><div id="out"></div>`
+      await tick()
+      document.querySelector<HTMLInputElement>('[name=op]')!.click()
+      await settle()
+      expect(requests).toHaveLength(1)
+      expect(await requests[0].text(), type).toBe('a=1&op=save')
+    }
+  })
+})
+
 describe('204 No Content', () => {
   it('leaves the target as it is and reports swapped: false', async () => {
     handler = () => new Response(null, { status: 204 })
