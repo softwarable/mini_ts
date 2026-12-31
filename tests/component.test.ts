@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Component, type ComponentStyles, type PropDef, css, define, each, html, signal, tick, when } from '../mini'
+import { Component, type ComponentStyles, type PropDef, computed, css, define, each, html, signal, tick, when } from '../mini'
 
 const text = (el: Element | ShadowRoot | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
 
@@ -533,6 +533,38 @@ describe('Component', () => {
     store.value++
     await tick()
     expect(renders).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not re-render when a computed it reads gives the same result', async () => {
+    const cart = signal<string[]>([])
+    const hasItems = computed(() => cart.value.length > 0)
+    const renders = vi.fn()
+    const updated = vi.fn()
+    class Badge extends Component {
+      render() {
+        renders()
+        return html`${hasItems.value ? 'items' : 'empty'}`
+      }
+      updated() {
+        updated()
+      }
+    }
+    const t = tag('x-badge')
+    define(t, Badge)
+    const el = document.createElement(t)
+    document.body.append(el)
+    cart.value = ['a']
+    await tick()
+    expect(text(el.shadowRoot)).toBe('items')
+    cart.value = ['a', 'b']
+    await tick()
+    cart.value = ['a', 'b', 'c']
+    await tick()
+    expect(renders).toHaveBeenCalledTimes(2)
+    expect(updated).toHaveBeenCalledTimes(2)
+    cart.value = []
+    await tick()
+    expect(text(el.shadowRoot)).toBe('empty')
   })
 
   it('a subclass with its own static props keeps the props of its parent', async () => {
