@@ -138,3 +138,12 @@ it('out-of-band swaps append table rows and update a count from one reply', () =
   expect([...document.querySelectorAll('#rows td')].map((td) => td.textContent)).toEqual(['1', '2'])
   expect(document.getElementById('count')!.textContent).toBe('2')
 })
+
+it('sends a request whose target id is not Latin-1 (a raw header value would make fetch throw)', async () => {
+  const seen = events('mini:error')
+  document.body.innerHTML = `<button data-get="/test-api/echo" data-target="#результат">go</button><div id="результат"></div>`
+  await trigger(document.querySelector('button')!)
+  expect(echo(document.getElementById('результат')!).method).toBe('GET')
+  expect(seen).toHaveLength(0)
+  seen.off()
+})

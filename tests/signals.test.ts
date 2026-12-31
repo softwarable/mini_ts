@@ -230,4 +230,23 @@ describe('effect re-runs', () => {
     stop()
     expect([...live]).toEqual([])
   })
+
+  it('an effect that stops itself keeps no subscriptions and still runs its last cleanup', () => {
+    const a = signal(0)
+    const b = signal(0)
+    const log: string[] = []
+    let stop = () => {}
+    stop = effect(() => {
+      const v = a.value
+      if (v === 1) stop()
+      void b.value // read after stopping
+      log.push(`run ${v}`)
+      return () => log.push(`clean ${v}`)
+    })
+    a.value = 1
+    expect(log).toEqual(['run 0', 'clean 0', 'run 1', 'clean 1'])
+    b.value = 1
+    a.value = 2
+    expect(log).toHaveLength(4)
+  })
 })

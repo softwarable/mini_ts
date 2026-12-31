@@ -260,6 +260,44 @@ describe('data-get / data-post', () => {
   })
 })
 
+describe('204 No Content', () => {
+  it('leaves the target as it is and reports swapped: false', async () => {
+    handler = () => new Response(null, { status: 204 })
+    document.body.innerHTML = `<button data-post="/like">Like</button>`
+    const button = document.querySelector('button')!
+    let detail: { swapped: boolean } | undefined
+    button.addEventListener('mini:after', (e) => (detail = (e as CustomEvent).detail))
+    await trigger(button)
+    expect(button.textContent).toBe('Like')
+    expect(detail!.swapped).toBe(false)
+    // An empty 200 still clears the target, as before.
+    handler = () => htmlRes('')
+    await trigger(button)
+    expect(button.textContent).toBe('')
+  })
+
+  it('still removes the target for data-swap="delete" and "outerHTML"', async () => {
+    handler = () => new Response(null, { status: 204 })
+    for (const mode of ['delete', 'outerHTML']) {
+      document.body.innerHTML = `<ul><li><button data-delete="/items/1" data-target="closest li" data-swap="${mode}">x</button></li></ul>`
+      let detail: { swapped: boolean } | undefined
+      document.addEventListener('mini:after', (e) => (detail = (e as CustomEvent).detail), { once: true })
+      await trigger(document.querySelector('button')!)
+      expect(document.querySelector('li')).toBeNull()
+      expect(detail!.swapped).toBe(true)
+    }
+  })
+})
+
+describe('X-Mini-Target', () => {
+  it('percent-encodes an id that a header cannot carry', async () => {
+    document.body.innerHTML = `<button data-get="/x" data-target="#результат">go</button><div id="результат"></div>`
+    await trigger(document.querySelector('button')!)
+    expect(requests[0].headers.get('X-Mini-Target')).toBe(encodeURIComponent('результат'))
+    expect(document.getElementById('результат')!.textContent).toBe('ok')
+  })
+})
+
 describe('api', () => {
   it('GET parses JSON and supports query params and baseUrl', async () => {
     config.baseUrl = '/api'
@@ -328,6 +366,17 @@ describe('api', () => {
     const err = (await api.get('/x').catch((e: unknown) => e)) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.data).toBeUndefined()
+  })
+
+  it('an error reply whose JSON body does not parse is still an ApiError', async () => {
+    handler = () => new Response('Bad Gateway', { status: 502, headers: { 'Content-Type': 'application/json' } })
+    const err = (await api.get('/x').catch((e: unknown) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(502)
+    expect(err.data).toBe('Bad Gateway')
+    // A successful reply with broken JSON is still a parse error.
+    handler = () => new Response('{', { headers: { 'Content-Type': 'application/json' } })
+    expect(await api.get('/x').catch((e: unknown) => e)).toBeInstanceOf(SyntaxError)
   })
 
   it('handles 204 and text responses', async () => {

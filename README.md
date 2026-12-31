@@ -1,6 +1,6 @@
 # mini.ts
 
-A tiny single-file UI library for personal projects. No dependencies, ~9 KB gzipped.
+A tiny single-file UI library for personal projects. No dependencies, ~12 KB gzipped.
 
 | Area | What you get |
 |---|---|
@@ -59,9 +59,9 @@ The first `render` into a container replaces its content. Later calls update onl
 | `<input .value=${text}>` | DOM property (not escaped, any type: objects, arrays…) |
 | `<button @click=${fn}>` | Event listener. `this` is the component (or `render`'s `host` option) |
 
-Signals can be used directly in text and attribute bindings: `${count}` is the same as `${count.value}`. Property (`.x`) and event (`@x`) bindings pass the signal object itself.
+Signals can be used directly in text and attribute bindings: `${count}` is the same as `${count.value}`. Property (`.x`) and event (`@x`) bindings pass the signal object itself. A property is assigned when the bound value changes, or when the element's own value has changed since (text typed into `<input .value=${text}>` is reset). It isn't assigned again just because the element reports it in another form, as a relative `.src` does, so re-rendering doesn't reload an `<iframe>` or restart a `<video>`. Form fields, custom elements and numeric properties (`.scrollTop`) are the exception: they are assigned on every render until they hold the bound value, so a `<select .value=${x}>` picks up `x` once its option arrives.
 
-Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`. A `<` in text right before a value (`a <${n} b`) is still text, unless a `>` follows before the next `<`: then it reads as a tag name.
+Not supported (throws a clear error): bindings in tag names, attribute names, as a whole attribute (`<div ${x}>`), inside HTML comments, or inside `<textarea>`/`<style>`/`<script>`/`<title>`. For `<textarea>`, use `.value=${…}`. An unquoted attribute value can only be the binding itself (`href=${url}`); to add text, quote it (`href="${base}/42"`). A `<` in text right before a value (`a <${n} b`) is still text, unless a `>` follows before the next `<`: then it reads as a tag name.
 
 ### Loops and conditions
 
@@ -82,6 +82,8 @@ html`
 ```
 
 - `each(items, key, view)`: `key` is a property name or `(item, i) => key`. DOM nodes are matched by key, so reordering moves existing nodes instead of recreating them. Typed text, scroll position and other element state are kept. It moves as few nodes as possible. Keys must be unique.
+  - **Errors:** if a row's `view` throws, the list on the page stays as it was and the next render works normally.
+  - **Components** in a list that have to move stay mounted (no `unmounted()`/`mounted()`) in browsers with `Node.moveBefore()`. Without it, a move is a remove and re-insert, so they are unmounted and mounted again.
   - **Focus:** an element that doesn't have to move keeps focus in every browser. When the focused element itself has to move, mini uses `Node.moveBefore()`, which keeps focus. Browsers without `moveBefore()` fall back to `insertBefore()`, which keeps the element and its value but drops focus. Current Chromium has `moveBefore()`.
 - A plain `items.map(i => html`…`)` also works (unkeyed, updated by position). It's fine for static or append-only lists.
 - `when(cond, then, else?)` only calls the branch it needs. For simple cases `cond && html`…`` works too.
@@ -132,8 +134,8 @@ class TodoItem extends Component {
 define('todo-item', TodoItem)
 ```
 
-- **Props:** attribute names are the kebab-case of the prop name (`maxItems` → `max-items`). Removing an attribute resets the prop to its default. Declare types with `declare x: T` (no runtime field). Class-field defaults (`label = 'x'`) also work.
-- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect. A render that throws is reported (`reportError`, so it shows in the console) instead of thrown. This applies to the first render too, so `mounted()` still runs, possibly with nothing rendered, and the next change to what `render()` read tries again.
+- **Props:** attribute names are the kebab-case of the prop name (`maxItems` → `max-items`). Removing an attribute resets the prop to its default. Declare types with `declare x: T` (no runtime field). Class-field defaults (`label = 'x'`) also work. A subclass with its own `static props` adds them to its parent's; declaring a prop again replaces the parent's definition.
+- **Rendering:** `render()` runs inside an effect. Any prop or signal it reads (including global stores) schedules a re-render, batched to one per microtask. The first render is synchronous on connect. A render that throws is reported (`reportError`, so it shows in the console) instead of thrown. This applies to the first render too, so `mounted()` still runs, possibly with nothing rendered, and the next change to what `render()` read tries again. `mounted()`, its cleanup, `updated()` and `unmounted()` don't subscribe to the signals they read.
 - **Shadow vs light DOM:** shadow DOM is the default. Set `static shadow = false` to render into the element itself so it uses page CSS. `static styles` apply only with shadow DOM.
 - **Styles:** `static styles` is a string or an array of strings, applied in order, so later entries win. Use an array to share CSS between components:
 
@@ -256,14 +258,15 @@ Every request goes through the same steps. If you understand these, you understa
    - **Only GET puts values in the query string.** Values are added before any `#fragment`. An explicit `data-get="/search?scope=all"` keeps its own query and adds the fields. A `data-fetch` GET form replaces the action's query with its fields, as a native submit would.
    - **Every other method, DELETE included, sends them in the request body.** That way form data (hidden tokens, record fields, what the user typed) never ends up in URLs, server access logs, browser history or monitoring tools. Make sure your server reads DELETE parameters from the body; some server stacks only parse form bodies for POST.
    - The body is urlencoded, or multipart when the effective enctype is `multipart/form-data` (the clicked button's `formenctype`, else the form's `enctype`, case-insensitive). In a urlencoded body a file field sends only its file name, as a native submit does. A file input outside any form has no enctype, so it is sent as multipart when it has files.
-5. **Add headers.** `X-Mini-Request: true`, `X-Mini-Target: <target id>`, `config.headers`, and a [CSRF token](#csrf-protection) for same-origin non-GET requests. Your server can use `X-Mini-Request` to return a fragment instead of a full page.
+5. **Add headers.** `X-Mini-Request: true`, `X-Mini-Target: <target id>` (percent-encoded when the id isn't plain ASCII, which a header can't carry), `config.headers`, and a [CSRF token](#csrf-protection) for same-origin non-GET requests. Your server can use `X-Mini-Request` to return a fragment instead of a full page.
 6. **Send.** While it's pending, the element has `data-loading` and the target has `aria-busy="true"`, so you can style loading states with CSS. When several elements load into the same target, `aria-busy` stays until the last of their requests has finished. What happens to a request that's still pending depends on whether it only reads or also writes ([reads and writes](#reads-writes-and-double-submits)).
 7. **Read the reply.** The first matching rule wins:
    | Reply | What mini does |
    |---|---|
    | `X-Mini-Redirect: /url` header | Navigate the whole page to `/url` |
    | fetch followed an HTTP redirect | Fire `mini:redirect`. Unless it's cancelled, navigate the whole page to where the redirect ended ([redirects](#redirects-and-expired-sessions)) |
-   | 2xx | Swap the HTML into the target, fire `mini:after` |
+   | `204 No Content` | With `data-swap="delete"` or `"outerHTML"`, remove the target. Otherwise change nothing and fire `mini:after` with `swapped: false` |
+   | any other 2xx | Swap the HTML into the target, fire `mini:after` |
    | error listed in `data-swap-error` | Swap the HTML, fire `mini:error` with `swapped: true` |
    | any other error / network failure | Change nothing, fire `mini:error` |
 8. **Out-of-band parts.** Top-level elements in the reply marked `data-swap-oob` are taken out first and, after the main swap, put into the page elements with their ids ([out-of-band swaps](#out-of-band-swaps-data-swap-oob)).
@@ -281,6 +284,7 @@ All events bubble from the element that made the request. If that element has le
 | `mini:redirect` | fetch followed an HTTP redirect | `{ source, url, response }` | Yes: swap the reply instead of navigating |
 
 `swapped` tells you whether the reply changed the page. It's `true` when mini inserted the reply, replaced the target or, with `data-swap="delete"`, removed the target, and also when only [out-of-band parts](#out-of-band-swaps-data-swap-oob) were swapped. It's `false` when nothing changed:
+- the reply is a `204 No Content` and the swap mode isn't `delete` or `outerHTML` (an empty `200` still swaps, which clears the target)
 - the swap mode is `data-swap="none"` and the reply has no out-of-band parts
 - the target left the page while the request was running, and the reply has no out-of-band parts
 - an error status isn't listed in `data-swap-error` (then nothing from the reply is used)
@@ -521,7 +525,7 @@ catch (e) { if (e instanceof ApiError && e.status === 422) console.log(e.data) }
 - **CSRF:** non-GET calls to your own origin get the CSRF header, following the same rules as above.
 - **Redirects:** if a call was redirected to an **HTML** page (typically the login page after a session expired), the api navigates the window there and throws an `ApiError`. A redirect that ends in JSON is returned normally.
 
-JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204, or an empty body labelled JSON, returns `undefined`.
+JSON bodies are serialized for you. `FormData`, `URLSearchParams`, strings, `Blob`s, `ArrayBuffer`s, typed arrays/`DataView`s and `ReadableStream`s are sent as-is (a stream also needs `duplex: 'half'` in the options). Responses are parsed as JSON by `Content-Type`, otherwise as text. A 204, or an empty body labelled JSON, returns `undefined`. An error reply whose JSON doesn't parse still throws `ApiError`, with the raw text as `data`.
 
 `resource()` turns an async call into signals. It's the easy way to fetch data and loop over it:
 
