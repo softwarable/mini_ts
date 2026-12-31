@@ -190,7 +190,8 @@ action('copy', (event, el) => navigator.clipboard.writeText(el.dataset.text!))
 - `data-action` tokens are `[event->]name[#method][:prevent][:stop]`, separated by spaces.
   - `name` calls a global `action()`.
   - `name#method` calls a method on the closest `name` behavior.
-- Default event: `submit` for forms, `input` for inputs/textareas, `change` for selects, `click` for everything else.
+- Default event: `submit` for forms, `input` for inputs/textareas, `change` for selects, `click` for everything else, including `<input type="button">` (and `submit`, `reset`, `image`).
+- `load->name` runs when an `<img>`, `<iframe>` or other resource finishes loading. A load that finished before `start()` or before the element was mounted isn't seen; to run code when an element appears, use a behavior.
 - `getBehavior(el, 'dropdown')` returns a behavior's object.
 - Events are delegated from the document, so they work in light DOM only. Inside components, use `@event`.
 
@@ -231,7 +232,7 @@ The server returns **HTML fragments**. mini sends the request when something hap
 |---|---|
 | `data-get` `data-post` `data-put` `data-patch` `data-delete` | Method + URL (empty = current URL) |
 | `data-fetch` | On a `<form>` or `<a>`: take the method and URL from the native `method`/`action` or `href` ([below](#native-forms-and-links-data-fetch)) |
-| `data-trigger` | Event(s), comma-separated, optional `delay:300ms` (debounce). Special: `load`, and `every 5s` ([polling](#polling-every)). Default: `submit` for forms, `change` for inputs, `click` otherwise |
+| `data-trigger` | Event(s), comma-separated, optional `delay:300ms` (debounce). Special: `load`, and `every 5s` ([polling](#polling-every)). Default: `submit` for forms, `change` for inputs, `click` otherwise, including input buttons (`<input type="button">`) |
 | `data-target` | Where the reply goes: CSS selector, `this` (default), `closest <sel>`, `find <sel>` |
 | `data-swap` | How it goes in: `innerHTML` (default), `outerHTML`, `beforebegin`, `afterbegin`, `beforeend`, `afterend`, `delete`, `none` |
 | `data-select` | Only use the matching elements from the reply |

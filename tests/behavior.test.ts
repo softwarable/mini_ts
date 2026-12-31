@@ -219,3 +219,39 @@ describe('start() and stop()', () => {
     expect(childSetup).toHaveBeenCalledOnce()
   })
 })
+
+describe('load events and input buttons', () => {
+  it('data-action="load->…" runs when an element loads, without repeating a data-trigger="load" request', async () => {
+    const onLoad = vi.fn()
+    action('test-loaded', onLoad)
+    const fetched = vi.fn(async () => new Response(''))
+    vi.stubGlobal('fetch', fetched)
+    try {
+      document.body.innerHTML = `<img data-action="load->test-loaded" data-get="/x" data-trigger="load" data-swap="none">`
+      await tick()
+      expect(fetched).toHaveBeenCalledTimes(1) // on mount
+      const img = document.querySelector('img')!
+      img.dispatchEvent(new Event('load')) // doesn't bubble
+      await tick()
+      expect(onLoad).toHaveBeenCalledTimes(1)
+      expect(onLoad.mock.calls[0][1]).toBe(img)
+      expect(fetched).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('data-action on an input button defaults to click', async () => {
+    const run = vi.fn()
+    action('test-input-button', run)
+    document.body.innerHTML = `<input type="button" data-action="test-input-button"><input data-action="test-input-button">`
+    await tick()
+    const [button, field] = document.querySelectorAll('input')
+    button.click()
+    expect(run).toHaveBeenCalledTimes(1)
+    field.click()
+    expect(run).toHaveBeenCalledTimes(1)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+})
