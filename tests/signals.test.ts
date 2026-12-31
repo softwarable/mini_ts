@@ -216,6 +216,17 @@ describe('effect re-runs', () => {
     expect(log).toEqual(['run 0', 'clean 0', 'run 1', 'clean 1'])
   })
 
+  it('re-runs after changing a signal it read, even if it reads it again', () => {
+    const s = signal(0)
+    const log: number[] = []
+    effect(() => {
+      const v = s.value
+      if (v < 3) s.value = v + 1
+      log.push(s.value) // the second read must not hide the change from the first
+    })
+    expect(log).toEqual([1, 2, 3, 3])
+  })
+
   it('completes a run before re-running after a synchronous write, so no cleanup is lost', () => {
     const count = signal(0)
     const live = new Set<number>()
